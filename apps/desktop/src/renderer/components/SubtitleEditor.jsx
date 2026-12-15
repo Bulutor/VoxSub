@@ -1,0 +1,643 @@
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { useTranslation } from 'react-i18next';
+import EditorTimeline from './EditorTimeline';
+import { formatClock, parseClock } from '../time';
+
+function basename(filePath) {
+  return String(filePath ?? '').split(/[\\/]/).pop() || '';
+}
+
+function makeCueId() {
+  return `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function AutoTextarea({ value, onChange, onFocus, placeholder, className, inputRef }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(30, el.scrollHeight)}px`;
+  }, [value]);
+  return (
+    <textarea
+      ref={(node) => {
+        ref.current = node;
+        if (inputRef) inputRef.current = node;
+      }}
+      className={className}
+      value={value}
+      onChange={onChange}
+      onFocus={onFocus}
+      placeholder={placeholder}
+      spellCheck={false}
+      rows={1}
+    />
+  );
+}
+
+function TimeInput({ valueMs, onCommit }) {
+  const [text, setText] = useState(() => formatClock(valueMs));
+  useEffect(() => {
+    setText(formatClock(valueMs));
+  }, [valueMs]);
+  const commit = () => {
+    const ms = parseClock(text);
+    if (ms == null) {
+      setText(formatClock(valueMs));
+      return;
+    }
+    setText(formatClock(ms));
+    if (ms !== valueMs) onCommit(ms);
+  };
+  return (
+    <input
+      className="ed-time-input mono"
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+      }}
+    />
+  );
+}
+
+const EditorRow = React.memo(function EditorRow({
+  cue,
+  index,
+  selected,
+  active,
+  onSelect,
+  onUpdate,
+  onSplit,
+  onMerge,
+  onInsert,
+  onDelete,
+}) {
+  const { t } = useTranslation();
+  const dstRef = useRef(null);
+  const [confirming, setConfirming] = useState(false);
+
+  useEffect(() => {
+    if (!confirming) return undefined;
+    const timer = setTimeout(() => setConfirming(false), 4000);
+    return () => clearTimeout(timer);
+  }, [confirming]);
+
+  const empty = !String(cue.targetText ?? '').trim();
+  const flags = Array.isArray(cue.flags) ? cue.flags : [];
+  const classes = [
+    'ed-row',
+    selected ? 'selected' : '',
+    active ? 'active' : '',
+    empty ? 'empty' : '',
+    cue.fallback ? 'fallback' : '',
+    cue.edited ? 'edited' : '',
+    flags.length ? 'flagged' : '',
+  ].filter(Boolean).join(' ');
+
+  const rowDown = (event) => {
+    const tag = event.target?.tagName;
+    const seek = tag !== 'TEXTAREA' && tag !== 'INPUT' && tag !== 'BUTTON';
+    onSelect(cue.id, { seek });
+  };
+
+  return (
+    <div className={classes} data-cue-id={cue.id} onMouseDown={rowDown}>
+      <button
+        className="ed-index mono"
+        type="button"
+        title={t('editor.seek')}
+        onClick={() => onSelect(cue.id, { seek: true })}
+      >
+        {index + 1}
+      </button>
+      <div className="ed-times">
+        <TimeInput valueMs={cue.startMs} onCommit={(ms) => onUpdate(cue.id, { startMs: ms })} />
+        <TimeInput valueMs={cue.endMs} onCommit={(ms) => onUpdate(cue.id, { endMs: ms })} />
+      </div>
+      <AutoTextarea
+        className="ed-src"
+        value={cue.sourceText}
+        onChange={(event) => onUpdate(cue.id, { sourceText: event.target.value })}
+        onFocus={() => onSelect(cue.id, { seek: false })}
+        placeholder={t('editor.sourcePlaceholder')}
+      />
+      <AutoTextarea
+        className="ed-dst"
+        value={cue.targetText}
+        onChange={(event) => onUpdate(cue.id, { targetText: event.target.value })}
+        onFocus={() => onSelect(cue.id, { seek: false })}
+        placeholder={t('editor.targetPlaceholder')}
+        inputRef={dstRef}
+      />
+      <div className="ed-tools">
+        <button type="button" title={t('editor.insert')} onClick={(event) => { event.stopPropagation(); onInsert(cue.id); }}>＋</button>
+        <button
+          type="button"
+          title={t('editor.split')}
+          onClick={(event) => {
+            event.stopPropagation();
+            onSplit(cue.id, dstRef.current?.selectionStart);
+          }}
+        >
+          ⧉
+        </button>
+        <button type="button" title={t('editor.merge')} onClick={(event) => { event.stopPropagation(); onMerge(cue.id); }}>⤵</button>
+        <button
+          type="button"
+          className={confirming ? 'danger' : ''}
+          title={t('editor.delete')}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (confirming) {
+              setConfirming(false);
+              onDelete(cue.id);
+            } else {
+              setConfirming(true);
+            }
+          }}
+        >
+          {confirming ? t('editor.confirm') : '×'}
+        </button>
+      </div>
+      {(flags.length > 0 || empty || cue.fallback) && (
+        <div className="ed-flags">
+          {empty && <span className="ed-flag danger">{t('editor.flagEmpty')}</span>}
+          {flags.filter((flag) => flag.code !== 'empty').map((flag, i) => (
+            <span key={`${flag.code}-${i}`} className="ed-flag">
+              {t(`editor.flag.${flag.code}`, { defaultValue: flag.code })}
+            </span>
+          ))}
+          {cue.fallback && !flags.some((flag) => flag.code === 'source_fallback') && (
+            <span className="ed-flag warn">{t('editor.flagFallback')}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+export default function SubtitleEditor({ jobId, onClose, onExported }) {
+  const { t } = useTranslation();
+  const [doc, setDoc] = useState(null);
+  const [cues, setCues] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [videoError, setVideoError] = useState(false);
+  const [saving, setSaving] = useState('idle');
+  const [dirty, setDirty] = useState(false);
+  const [selectedId, setSelectedId] = useState(null);
+  const [filter, setFilter] = useState('all');
+  const [follow, setFollow] = useState(false);
+  const [currentMs, setCurrentMs] = useState(0);
+  const [durationMs, setDurationMs] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [confirm, setConfirm] = useState(null);
+  const videoRef = useRef(null);
+  const listRef = useRef(null);
+  const cuesRef = useRef([]);
+  const versionRef = useRef(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    setVideoError(false);
+    window.voxsub.getTranslation(jobId)
+      .then((data) => {
+        if (cancelled) return;
+        setDoc(data);
+        setCues(data.cues ?? []);
+        setDurationMs(data.durationMs || 0);
+        setSelectedId(data.cues?.[0]?.id ?? null);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(String(err?.message || err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [jobId]);
+
+  useEffect(() => {
+    cuesRef.current = cues;
+  }, [cues]);
+
+  useEffect(() => {
+    if (!cues.length) return;
+    if (!cues.some((cue) => cue.id === selectedId)) setSelectedId(cues[0].id);
+  }, [cues, selectedId]);
+
+  const bump = useCallback(() => {
+    versionRef.current += 1;
+    setDirty(true);
+  }, []);
+
+  const updateCue = useCallback((id, patch) => {
+    setCues((prev) => prev.map((cue) => (
+      cue.id === id ? { ...cue, ...patch, edited: true } : cue
+    )));
+    bump();
+  }, [bump]);
+
+  const saveNow = useCallback(async () => {
+    const version = versionRef.current;
+    setSaving('saving');
+    try {
+      await window.voxsub.saveTranslation(jobId, cuesRef.current);
+      if (version === versionRef.current) {
+        setDirty(false);
+        setSaving('saved');
+      }
+      return true;
+    } catch (err) {
+      setSaving('idle');
+      setError(String(err?.message || err));
+      return false;
+    }
+  }, [jobId]);
+
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const timer = setTimeout(() => { void saveNow(); }, 1200);
+    return () => clearTimeout(timer);
+  }, [dirty, cues, saveNow]);
+
+  const handleClose = useCallback(async () => {
+    if (dirty) {
+      const saved = await saveNow();
+      if (!saved) return;
+    }
+    onClose();
+  }, [dirty, saveNow, onClose]);
+
+  const seek = useCallback((ms) => {
+    const value = Math.max(0, Math.round(Number(ms) || 0));
+    setCurrentMs(value);
+    const video = videoRef.current;
+    if (video) {
+      try { video.currentTime = value / 1000; } catch { /* ignore */ }
+    }
+  }, []);
+
+  const selectCue = useCallback((id, opts = {}) => {
+    setSelectedId(id);
+    if (opts.seek) {
+      const cue = cuesRef.current.find((item) => item.id === id);
+      if (cue) seek(cue.startMs);
+    }
+  }, [seek]);
+
+  const splitCue = useCallback((id, cursor) => {
+    setCues((prev) => {
+      const index = prev.findIndex((cue) => cue.id === id);
+      if (index < 0) return prev;
+      const cue = prev[index];
+      const duration = Math.max(200, cue.endMs - cue.startMs);
+      const targetText = String(cue.targetText ?? '');
+      const ratio = Number.isFinite(cursor) && targetText.length > 1
+        ? Math.min(0.95, Math.max(0.05, cursor / targetText.length))
+        : 0.5;
+      const mid = Math.max(cue.startMs + 100, Math.round(cue.startMs + duration * ratio));
+      const targetCut = Math.max(0, Math.min(targetText.length, Math.round(targetText.length * ratio)));
+      const sourceCut = Math.max(0, Math.min(cue.sourceText.length, Math.round(cue.sourceText.length * ratio)));
+      const left = {
+        ...cue,
+        endMs: mid,
+        targetText: targetText.slice(0, targetCut).trim(),
+        sourceText: cue.sourceText.slice(0, sourceCut).trim(),
+        flags: [],
+        reviewed: false,
+        edited: true,
+      };
+      const right = {
+        ...cue,
+        id: makeCueId(),
+        startMs: mid,
+        endMs: cue.endMs,
+        targetText: targetText.slice(targetCut).trim(),
+        sourceText: cue.sourceText.slice(sourceCut).trim(),
+        draftText: '',
+        flags: [],
+        reviewed: false,
+        edited: true,
+        fallback: false,
+      };
+      return [...prev.slice(0, index), left, right, ...prev.slice(index + 1)];
+    });
+    bump();
+  }, [bump]);
+
+  const mergeCue = useCallback((id) => {
+    setCues((prev) => {
+      const index = prev.findIndex((cue) => cue.id === id);
+      if (index < 0 || index >= prev.length - 1) return prev;
+      const a = prev[index];
+      const b = prev[index + 1];
+      const merged = {
+        ...a,
+        endMs: Math.max(a.endMs, b.endMs),
+        sourceText: [a.sourceText, b.sourceText].filter(Boolean).join('\n'),
+        targetText: [a.targetText, b.targetText].filter(Boolean).join('\n'),
+        flags: [],
+        reviewed: false,
+        edited: true,
+        fallback: Boolean(a.fallback && b.fallback),
+      };
+      return [...prev.slice(0, index), merged, ...prev.slice(index + 2)];
+    });
+    bump();
+  }, [bump]);
+
+  const insertCue = useCallback((id) => {
+    setCues((prev) => {
+      const index = prev.findIndex((cue) => cue.id === id);
+      const cue = prev[index] ?? prev[prev.length - 1];
+      const start = cue ? cue.endMs : 0;
+      const nextStart = prev[index + 1]?.startMs;
+      const maxEnd = nextStart && nextStart > start ? nextStart - 10 : start + 1000;
+      const end = Math.max(start + 300, Math.min(maxEnd, start + 1000));
+      const inserted = {
+        id: makeCueId(),
+        startMs: start,
+        endMs: end,
+        sourceText: '',
+        targetText: '',
+        draftText: '',
+        flags: [],
+        reviewed: false,
+        edited: true,
+        fallback: false,
+      };
+      return [...prev.slice(0, index + 1), inserted, ...prev.slice(index + 1)];
+    });
+    bump();
+  }, [bump]);
+
+  const deleteCue = useCallback((id) => {
+    setCues((prev) => (prev.length <= 1 ? prev : prev.filter((cue) => cue.id !== id)));
+    bump();
+  }, [bump]);
+
+  const activeCue = useMemo(() => (
+    cues.find((cue) => currentMs >= cue.startMs && currentMs < cue.endMs) ?? null
+  ), [cues, currentMs]);
+
+  useEffect(() => {
+    if (!follow || !activeCue) return;
+    const el = listRef.current?.querySelector(`[data-cue-id="${activeCue.id}"]`);
+    if (el) el.scrollIntoView({ block: 'nearest' });
+  }, [follow, activeCue?.id]);
+
+  const stats = useMemo(() => ({
+    total: cues.length,
+    empty: cues.filter((cue) => !String(cue.targetText ?? '').trim()).length,
+    edited: cues.filter((cue) => cue.edited).length,
+    flagged: cues.filter((cue) => (cue.flags?.length ?? 0) > 0 || !String(cue.targetText ?? '').trim()).length,
+  }), [cues]);
+
+  const indexById = useMemo(() => new Map(cues.map((cue, index) => [cue.id, index])), [cues]);
+
+  const visibleCues = useMemo(() => cues.filter((cue) => {
+    if (filter === 'empty') return !String(cue.targetText ?? '').trim();
+    if (filter === 'flagged') return (cue.flags?.length ?? 0) > 0 || !String(cue.targetText ?? '').trim();
+    if (filter === 'edited') return cue.edited;
+    return true;
+  }), [cues, filter]);
+
+  const invalidCue = useMemo(() => cues.find((cue) => cue.endMs <= cue.startMs), [cues]);
+
+  const doExport = useCallback(async (allowEmpty) => {
+    setConfirm(null);
+    setExporting(true);
+    setError('');
+    try {
+      const saved = await saveNow();
+      if (!saved) return;
+      await window.voxsub.exportJob(jobId, { allowEmpty, cues: cuesRef.current });
+      onExported?.();
+      onClose();
+    } catch (err) {
+      setError(String(err?.message || err));
+    } finally {
+      setExporting(false);
+    }
+  }, [jobId, saveNow, onExported, onClose]);
+
+  const requestExport = () => {
+    if (exporting) return;
+    if (invalidCue) {
+      setError(t('editor.timeInvalid', { index: cues.indexOf(invalidCue) + 1 }));
+      return;
+    }
+    if (stats.empty > 0) {
+      setConfirm({ count: stats.empty });
+      return;
+    }
+    void doExport(false);
+  };
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return;
+      if (confirm) {
+        setConfirm(null);
+        return;
+      }
+      const tag = event.target?.tagName;
+      if (tag === 'TEXTAREA' || tag === 'INPUT') return;
+      void handleClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirm, handleClose]);
+
+  const saveLabel = saving === 'saving'
+    ? t('editor.saving')
+    : dirty
+      ? t('editor.unsaved')
+      : t('editor.saved');
+
+  const filters = [
+    { key: 'all', label: t('editor.filterAll'), count: stats.total },
+    { key: 'flagged', label: t('editor.filterFlagged'), count: stats.flagged },
+    { key: 'empty', label: t('editor.filterEmpty'), count: stats.empty },
+    { key: 'edited', label: t('editor.filterEdited'), count: stats.edited },
+  ];
+
+  return (
+    <div className="editor-overlay" role="dialog" aria-modal="true">
+      <div className="editor-shell">
+        <header className="ed-top">
+          <button
+            className="btn small ghost ed-back"
+            type="button"
+            onClick={() => void handleClose()}
+            disabled={exporting}
+          >
+            ← {t('editor.back')}
+          </button>
+          <div className="ed-title-wrap">
+            <div className="ed-title" title={doc?.input || ''}>{basename(doc?.input) || '—'}</div>
+            <div className="ed-sub">
+              {t('editor.stats', { total: stats.total, empty: stats.empty, edited: stats.edited })}
+            </div>
+          </div>
+          <div className={`ed-save ${dirty ? 'dirty' : ''}`}>{saveLabel}</div>
+          <div className="ed-actions">
+            <span className="ed-direction">{t('editor.direction', {
+              source: t(`lang.${doc?.sourceLang || 'auto'}`),
+              target: t(`lang.${doc?.targetLang || 'zh'}`),
+            })}</span>
+            <button
+              className="btn generate"
+              type="button"
+              onClick={requestExport}
+              disabled={exporting || loading || !cues.length}
+            >
+              {exporting ? t('editor.generating') : t('editor.generate')}
+            </button>
+          </div>
+        </header>
+
+        {error && (
+          <div className="ed-error">
+            <span>{error}</span>
+            <button className="icon-btn" type="button" onClick={() => setError('')}>×</button>
+          </div>
+        )}
+
+        <div className="ed-main">
+          <div className="ed-list-wrap">
+            <div className="ed-toolbar">
+              <div className="ed-tabs">
+                {filters.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`ed-tab${filter === item.key ? ' active' : ''}`}
+                    onClick={() => setFilter(item.key)}
+                  >
+                    {item.label}
+                    <span className="ed-tab-count">{item.count}</span>
+                  </button>
+                ))}
+              </div>
+              <span className="ed-toolbar-hint">{t('editor.hint')}</span>
+            </div>
+
+            {loading && <div className="ed-loading">{t('editor.loading')}</div>}
+            {!loading && !doc && <div className="ed-loading">{t('editor.loadFailed')}</div>}
+            {!loading && doc && (
+              <div className="ed-list" ref={listRef}>
+                {visibleCues.map((cue) => (
+                  <EditorRow
+                    key={cue.id}
+                    cue={cue}
+                    index={indexById.get(cue.id) ?? 0}
+                    selected={selectedId === cue.id}
+                    active={activeCue?.id === cue.id}
+                    onSelect={selectCue}
+                    onUpdate={updateCue}
+                    onSplit={splitCue}
+                    onMerge={mergeCue}
+                    onInsert={insertCue}
+                    onDelete={deleteCue}
+                  />
+                ))}
+                {!visibleCues.length && <div className="ed-empty">{t('editor.noMatch')}</div>}
+              </div>
+            )}
+          </div>
+
+          <aside className="ed-side">
+            <div className="ed-side-head">
+              <span>{t('editor.preview')}</span>
+              <label className="ed-follow">
+                <input
+                  type="checkbox"
+                  checked={follow}
+                  onChange={(event) => setFollow(event.target.checked)}
+                />
+                {t('editor.follow')}
+              </label>
+            </div>
+            <div className="ed-video-wrap">
+              {doc?.previewFile && (
+                <video
+                  ref={videoRef}
+                  className="ed-video"
+                  src={window.voxsub.mediaUrl(doc.previewFile)}
+                  controls
+                  preload="metadata"
+                  onTimeUpdate={(event) => setCurrentMs(Math.round(event.currentTarget.currentTime * 1000))}
+                  onLoadedMetadata={(event) => {
+                    const video = event.currentTarget;
+                    const value = Number(video.duration);
+                    if (Number.isFinite(value) && value > 0) setDurationMs(Math.round(value * 1000));
+                    if (!video.videoWidth) setVideoError(true);
+                  }}
+                  onError={() => setVideoError(true)}
+                />
+              )}
+              {activeCue && (
+                <div className="ed-video-sub">
+                  <div className="ed-video-src">{activeCue.sourceText}</div>
+                  <div className="ed-video-dst">
+                    {String(activeCue.targetText ?? '').trim() || t('editor.empty')}
+                  </div>
+                </div>
+              )}
+            </div>
+            {videoError && <div className="ed-video-error">{t('editor.videoUnavailable')}</div>}
+            <div className="ed-side-info">
+              <div className="mono">{formatClock(currentMs)} / {formatClock(durationMs)}</div>
+              <div>{t('editor.count', { count: cues.length })}</div>
+              {doc?.subtitleSource && (
+                <div>{t(`editor.sourceKind.${doc.subtitleSource}`, { defaultValue: doc.subtitleSource })}</div>
+              )}
+            </div>
+          </aside>
+        </div>
+
+        <EditorTimeline
+          cues={cues}
+          durationMs={durationMs}
+          selectedId={selectedId}
+          activeId={activeCue?.id ?? null}
+          currentMs={currentMs}
+          onChangeTime={updateCue}
+          onSelect={selectCue}
+          onSeek={seek}
+        />
+      </div>
+
+      {confirm && (
+        <div className="editor-confirm-overlay" onClick={() => setConfirm(null)}>
+          <div className="editor-confirm" onClick={(event) => event.stopPropagation()}>
+            <div className="editor-confirm-title">{t('editor.exportTitle')}</div>
+            <p className="editor-confirm-text">{t('editor.exportConfirm', { count: confirm.count })}</p>
+            <div className="editor-confirm-actions">
+              <button className="btn small" type="button" onClick={() => setConfirm(null)}>
+                {t('editor.exportConfirmNo')}
+              </button>
+              <button className="btn small generate" type="button" onClick={() => void doExport(true)}>
+                {t('editor.exportConfirmYes')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

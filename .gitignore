@@ -1,0 +1,40 @@
+# Dependencies, bundled runtimes and build output
+node_modules/
+.venv-*/
+apps/desktop/resources/
+apps/desktop/release/
+apps/desktop/dist/
+build/
+dist/
+
+# Downloaded models and model caches
+models/
+.ollama/
+.hf-cache/
+hf-cache/
+torchinductor_*/
+
+# Local application data: jobs, logs, Electron profiles, scratch files
+jobs/
+logs/
+.voxsub-data/
+.electron-session-data/
+.electron-user-data/
+.tmp-inspect/
+*.log
+pip-*/
+
+# Test, build and Python bytecode artifacts
+packages/translator-core/test/out/
+packages/translator-core/test/jobs*/
+__pycache__/
+*.pyc
+
+# Blind-test corpus and generated reports (scripts stay tracked)
+blindtest/*
+!blindtest/*.mjs
+!blindtest/*.py
+!blindtest/README.md
+
+# Saved external reference page
+research/

@@ -1,0 +1,225 @@
+/**
+ * Calibration draft storage.
+ *
+ * `work/translation.json`     current draft (what the editor and export read)
+ * `work/translation.machine.json` immutable machine draft (used for the diff)
+ *
+ * Both files share one schema so the diff can compare cue ids directly.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const TRANSLATION_SCHEMA_VERSION = 1;
+const MAX_CUES = 20000;
+const MAX_TEXT = 20000;
+
+function toMs(value) {
+  const ms = Math.round(Number(value));
+  return Number.isFinite(ms) ? Math.max(0, ms) : 0;
+}
+
+function cleanText(value, max = MAX_TEXT) {
+  return String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .slice(0, max);
+}
+
+function cleanFlag(flag) {
+  const code = String(flag?.code ?? '').trim().slice(0, 64);
+  if (!code) return null;
+  return { code, detail: String(flag?.detail ?? '').slice(0, 500) };
+}
+
+export function sanitizeCue(cue, index = 0) {
+  const source = cue && typeof cue === 'object' ? cue : {};
+  const id = typeof source.id === 'string' && source.id.trim()
+    ? source.id.trim().slice(0, 80)
+    : `c${index + 1}`;
+  return {
+    id,
+    startMs: toMs(source.startMs),
+    endMs: toMs(source.endMs),
+    sourceText: cleanText(source.sourceText),
+    targetText: cleanText(source.targetText),
+    draftText: cleanText(source.draftText),
+    flags: Array.isArray(source.flags) ? source.flags.map(cleanFlag).filter(Boolean) : [],
+    reviewed: Boolean(source.reviewed),
+    edited: Boolean(source.edited),
+    fallback: Boolean(source.fallback),
+  };
+}
+
+export function sanitizeCues(cues) {
+  if (!Array.isArray(cues)) throw new Error('cues must be an array');
+  if (cues.length > MAX_CUES) throw new Error(`too many cues: ${cues.length} > ${MAX_CUES}`);
+  const used = new Set();
+  return cues.map((cue, index) => {
+    const next = sanitizeCue(cue, index);
+    if (used.has(next.id)) {
+      let suffix = 2;
+      while (used.has(`${next.id}-${suffix}`)) suffix++;
+      next.id = `${next.id}-${suffix}`;
+    }
+    used.add(next.id);
+    return next;
+  });
+}
+
+/** Sorted copy for SRT/video export; overlaps stay allowed. */
+export function sortedCuesForExport(cues) {
+  return [...cues].sort((a, b) => (
+    a.startMs - b.startMs
+    || a.endMs - b.endMs
+    || String(a.id).localeCompare(String(b.id))
+  ));
+}
+
+export function summarizeTranslation(cues) {
+  const summary = {
+    total: cues.length,
+    empty: 0,
+    edited: 0,
+    flagged: 0,
+    fallback: 0,
+    flagCounts: {},
+  };
+  for (const cue of cues) {
+    if (!String(cue.targetText ?? '').trim()) summary.empty++;
+    if (cue.edited) summary.edited++;
+    if (cue.fallback) summary.fallback++;
+    const flags = Array.isArray(cue.flags) ? cue.flags : [];
+    if (flags.length) summary.flagged++;
+    for (const flag of flags) {
+      summary.flagCounts[flag.code] = (summary.flagCounts[flag.code] ?? 0) + 1;
+    }
+  }
+  return summary;
+}
+
+export function translationPaths(jobDir) {
+  const work = path.join(jobDir, 'work');
+  return {
+    work,
+    current: path.join(work, 'translation.json'),
+    machine: path.join(work, 'translation.machine.json'),
+    prepared: path.join(work, 'prepared.json'),
+  };
+}
+
+export function writeJsonAtomic(file, data) {
+  const tmp = `${file}.tmp`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  fs.rmSync(file, { force: true });
+  fs.renameSync(tmp, file);
+}
+
+export function createTranslationDraft(jobDir, doc) {
+  const paths = translationPaths(jobDir);
+  const cues = sanitizeCues(doc.cues ?? []);
+  const base = {
+    schemaVersion: TRANSLATION_SCHEMA_VERSION,
+    jobId: doc.jobId,
+    createdAt: doc.createdAt ?? new Date().toISOString(),
+    input: doc.input,
+    sourceLang: doc.sourceLang,
+    targetLang: doc.targetLang,
+    subtitleSource: doc.subtitleSource,
+    durationMs: toMs(doc.durationMs),
+    summary: summarizeTranslation(cues),
+    machineSummary: doc.machineSummary ?? null,
+    layout: doc.layout ?? null,
+    warnings: Array.isArray(doc.warnings) ? doc.warnings : [],
+    options: doc.options ?? {},
+    cues,
+  };
+  writeJsonAtomic(paths.machine, {
+    ...base,
+    machine: true,
+    cues: cues.map((cue) => ({ ...cue, edited: false })),
+  });
+  writeJsonAtomic(paths.current, { ...base, updatedAt: base.createdAt });
+  return base;
+}
+
+export function readTranslationDraft(jobDir) {
+  const paths = translationPaths(jobDir);
+  if (!fs.existsSync(paths.current)) throw new Error('translation draft not found');
+  const doc = JSON.parse(fs.readFileSync(paths.current, 'utf8'));
+  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.cues)) {
+    throw new Error('translation draft is invalid');
+  }
+  doc.cues = sanitizeCues(doc.cues);
+  doc.summary = summarizeTranslation(doc.cues);
+  return doc;
+}
+
+export function saveTranslationDraft(jobDir, cues) {
+  const doc = readTranslationDraft(jobDir);
+  const clean = sanitizeCues(cues);
+  const next = {
+    ...doc,
+    updatedAt: new Date().toISOString(),
+    cues: clean,
+    summary: summarizeTranslation(clean),
+  };
+  writeJsonAtomic(translationPaths(jobDir).current, next);
+  return next;
+}
+
+export function readMachineDraft(jobDir) {
+  const file = translationPaths(jobDir).machine;
+  if (!fs.existsSync(file)) return null;
+  try {
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return doc && Array.isArray(doc.cues) ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compare the current draft with the machine draft by cue id.
+ * split -> added + edited; merge/delete -> removed.
+ */
+export function diffAgainstMachine(currentCues, machineCues) {
+  const diff = { edited: 0, timeAdjusted: 0, added: 0, removed: 0 };
+  const machineById = new Map((machineCues ?? []).map((cue) => [cue.id, cue]));
+  const currentIds = new Set();
+  for (const cue of currentCues ?? []) {
+    currentIds.add(cue.id);
+    const base = machineById.get(cue.id);
+    if (!base) {
+      diff.added++;
+      continue;
+    }
+    if (base.targetText !== cue.targetText || base.sourceText !== cue.sourceText) diff.edited++;
+    if (base.startMs !== cue.startMs || base.endMs !== cue.endMs) diff.timeAdjusted++;
+  }
+  for (const cue of machineCues ?? []) {
+    if (!currentIds.has(cue.id)) diff.removed++;
+  }
+  return diff;
+}
+
+export function validateForExport(cues, { allowEmpty = false } = {}) {
+  const errors = [];
+  if (!Array.isArray(cues) || !cues.length) errors.push('没有可导出的字幕');
+  (cues ?? []).forEach((cue, index) => {
+    const label = `第 ${index + 1} 条`;
+    if (!Number.isFinite(cue.startMs) || !Number.isFinite(cue.endMs)) {
+      errors.push(`${label}时间无效`);
+      return;
+    }
+    if (cue.endMs <= cue.startMs) errors.push(`${label}结束时间必须大于开始时间`);
+    if (!allowEmpty && !String(cue.targetText ?? '').trim()) errors.push(`${label}译文为空`);
+  });
+  return errors;
+}
+
+export function readPrepared(jobDir) {
+  const file = translationPaths(jobDir).prepared;
+  if (!fs.existsSync(file)) throw new Error('job preparation is missing');
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}

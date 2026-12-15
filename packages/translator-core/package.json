@@ -1,0 +1,15 @@
+{
+  "name": "@voxsub/translator-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VoxSub translation core: SRT in, translated/bilingual SRT out.",
+  "scripts": {
+    "test": "node --test",
+    "translate": "node src/cli.mjs",
+    "job": "node src/job-cli.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
