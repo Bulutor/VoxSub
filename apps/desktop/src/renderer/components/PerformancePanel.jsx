@@ -225,7 +225,7 @@ export default function PerformancePanel({
             </div>
             <div className="perf-status-card">
               <span className="perf-status-label">{t('performance.asr')}</span>
-              <strong>{asrInfo?.label || form.asrModel}</strong>
+              <strong>{asrInfo ? `${asrInfo.label}${asrInfo.recommendedAsr ? t('model.recommendedTag') : ''}` : form.asrModel}</strong>
               <em className={`perf-state ${asrState}`}>
                 {asrState === 'qwen'
                   ? t('performance.asrQwen')

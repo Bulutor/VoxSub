@@ -2,9 +2,53 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatClock, formatTick } from '../time';
 
-const MAX_LANES = 3;
-const LANE_HEIGHT = 30;
-const CUE_HEIGHT = 26;
+const MAX_GROUPS = 3;
+const CUE_HEIGHT = 38;
+const ROW_GAP = 6;
+const GROUP_GAP = 12;
+const RULER_HEIGHT = 24;
+const CUE_INSET = 1;
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 240;
+const DEFAULT_MIN_ZOOM = 10;
+const DEFAULT_MAX_TEXT_LINES = 4;
+const CUE_TEXT_CHROME = 40;
+const ZOOM_SLIDER_STEPS = 1000;
+const VIDEO_TRACK_GAP = 10;
+const VIDEO_TRACK_HEIGHT = 52;
+const VIDEO_TRACK_HEAD = 18;
+const VIDEO_TILE_WIDTH = 76;
+const EDGE_SCROLL_ZONE = 56;
+const EDGE_SCROLL_MIN = 240;
+const EDGE_SCROLL_MAX = 1800;
+const TIMELINE_PADDING = 14;
+
+function zoomToSlider(zoom) {
+  return Math.round((Math.log(zoom / ZOOM_MIN) / Math.log(ZOOM_MAX / ZOOM_MIN)) * ZOOM_SLIDER_STEPS);
+}
+
+function sliderToZoom(value) {
+  return ZOOM_MIN * Math.pow(ZOOM_MAX / ZOOM_MIN, Number(value) / ZOOM_SLIDER_STEPS);
+}
+
+function computeDefaultZoom(cues) {
+  if (!cues.length) return DEFAULT_MIN_ZOOM;
+  const ctx = document.createElement('canvas').getContext('2d');
+  if (!ctx) return DEFAULT_MIN_ZOOM;
+  const family = 'Inter, "Segoe UI", "Microsoft YaHei UI", "Noto Sans Thai", sans-serif';
+  let best = DEFAULT_MIN_ZOOM;
+  for (const cue of cues) {
+    const durationSec = Math.max(0.05, (cue.endMs - cue.startMs) / 1000);
+    ctx.font = `500 12.5px ${family}`;
+    const sourceWidth = ctx.measureText(String(cue.sourceText ?? '').replace(/\s+/g, ' ').trim()).width;
+    ctx.font = `600 12.5px ${family}`;
+    const targetWidth = ctx.measureText(String(cue.targetText ?? '').replace(/\s+/g, ' ').trim() || '—').width;
+    const textWidth = Math.max(sourceWidth, targetWidth);
+    const neededBoxWidth = textWidth / DEFAULT_MAX_TEXT_LINES + CUE_TEXT_CHROME;
+    best = Math.max(best, neededBoxWidth / durationSec);
+  }
+  return Math.min(ZOOM_MAX, Math.max(DEFAULT_MIN_ZOOM, Math.ceil(best)));
+}
 
 function assignLanes(cues) {
   const laneEnds = [];
@@ -16,7 +60,7 @@ function assignLanes(cues) {
       laneEnds.push(0);
     }
     laneEnds[lane] = cue.endMs;
-    lanes.set(cue.id, lane % MAX_LANES);
+    lanes.set(cue.id, lane % MAX_GROUPS);
   }
   return lanes;
 }
@@ -35,26 +79,57 @@ export default function EditorTimeline({
   selectedId,
   activeId,
   currentMs,
+  playing = false,
+  revealTick,
+  videoFile,
+  videoName,
   onChangeTime,
   onSelect,
   onSeek,
 }) {
   const { t } = useTranslation();
-  const [zoom, setZoom] = useState(10);
+  const [zoom, setZoom] = useState(DEFAULT_MIN_ZOOM);
   const [preview, setPreview] = useState(null);
+  const [thumbnailState, setThumbnailState] = useState({ status: 'idle', frames: [] });
   const scrollRef = useRef(null);
   const dragRef = useRef(null);
+  const playheadDragRef = useRef(null);
+  const defaultZoomRef = useRef(false);
+  const pagingRef = useRef(null);
+  const currentMsRef = useRef(currentMs);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const [pagingTail, setPagingTail] = useState(0);
+  currentMsRef.current = currentMs;
 
   const totalMs = useMemo(() => {
     const last = cues.reduce((max, cue) => Math.max(max, cue.endMs), 0);
     return Math.max(durationMs || 0, last, 1000);
   }, [cues, durationMs]);
+  const roundedVideoDurationMs = Math.max(0, Math.round((durationMs || 0) / 1000) * 1000);
+  const hasVideoTrack = Boolean(videoFile) && durationMs > 0;
 
   const pxPerMs = zoom / 1000;
-  const width = Math.max(600, totalMs * pxPerMs + 60);
+  const baseWidth = Math.max(600, totalMs * pxPerMs + 60);
+  const width = baseWidth + pagingTail;
   const lanes = useMemo(() => assignLanes(cues), [cues]);
-  const laneTop = (id) => (lanes.get(id) ?? 0) * LANE_HEIGHT;
-  const ls = Math.max(1, totalMs / 1000);
+  const laneCount = useMemo(() => {
+    let highest = -1;
+    for (const lane of lanes.values()) highest = Math.max(highest, lane);
+    return Math.max(1, Math.min(MAX_GROUPS, highest + 1));
+  }, [lanes]);
+  const laneCues = useMemo(() => {
+    const groups = Array.from({ length: laneCount }, () => []);
+    cues.forEach((cue, index) => {
+      groups[lanes.get(cue.id) ?? 0].push({ cue, index });
+    });
+    for (const group of groups) group.sort((a, b) => a.cue.startMs - b.cue.startMs);
+    return groups;
+  }, [cues, lanes, laneCount]);
+  const clipWidth = hasVideoTrack ? Math.max(2, durationMs * pxPerMs) : 0;
+  const videoTileCount = hasVideoTrack && thumbnailState.status === 'ready'
+    ? Math.ceil(clipWidth / VIDEO_TILE_WIDTH)
+    : 0;
+  const zoomSliderValue = zoomToSlider(zoom);
   const ticks = useMemo(() => {
     const step = tickStep(zoom);
     const list = [];
@@ -63,16 +138,98 @@ export default function EditorTimeline({
   }, [zoom, totalMs]);
 
   useEffect(() => {
+    if (defaultZoomRef.current || !cues.length) return;
+    defaultZoomRef.current = true;
+    setZoom(computeDefaultZoom(cues));
+  }, [cues]);
+
+  useEffect(() => {
     if (!selectedId) return;
     const el = scrollRef.current?.querySelector(`[data-cue="${selectedId}"]`);
     if (el) el.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-  }, [selectedId]);
+  }, [selectedId, revealTick]);
 
-  const fit = () => {
+  useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !ls) return;
-    setZoom(Math.min(60, Math.max(1, (el.clientWidth - 40) / ls)));
-  };
+    if (!el) return undefined;
+    const measure = () => setViewportWidth(Math.max(0, el.clientWidth - TIMELINE_PADDING * 2));
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    setPagingTail(0);
+    pagingRef.current = null;
+  }, [zoom, viewportWidth, totalMs]);
+
+  useEffect(() => {
+    if (!playing) return;
+    pagingRef.current = null;
+    if (viewportWidth <= 0) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const pageWidth = viewportWidth;
+    const endPx = totalMs * pxPerMs;
+    if (endPx <= pageWidth) return;
+    const headPx = Math.max(0, currentMsRef.current * pxPerMs);
+    let origin = el.scrollLeft;
+    if (headPx < origin || headPx >= origin + pageWidth) {
+      origin = Math.max(0, Math.floor(headPx / pageWidth) * pageWidth);
+      el.scrollLeft = origin;
+    }
+    const pageCount = Math.max(1, Math.ceil((endPx - origin) / pageWidth));
+    pagingRef.current = { origin, pageWidth };
+    setPagingTail(Math.max(0, origin + pageCount * pageWidth - baseWidth));
+  }, [playing, zoom, viewportWidth, totalMs]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const el = scrollRef.current;
+    let page = pagingRef.current;
+    if (!el || !page) return;
+    let x = currentMs * pxPerMs - page.origin;
+    if (x < -0.5) {
+      // 播放中跳回当前页起点之前（如播完后重播）：把竖线所在时间作为新页首
+      const origin = Math.max(0, currentMs * pxPerMs);
+      const pageCount = Math.max(1, Math.ceil((totalMs * pxPerMs - origin) / page.pageWidth));
+      page = { origin, pageWidth: page.pageWidth };
+      pagingRef.current = page;
+      setPagingTail(Math.max(0, origin + pageCount * page.pageWidth - baseWidth));
+      x = 0;
+    }
+    const pageIndex = Math.floor(Math.max(0, x) / page.pageWidth);
+    const target = page.origin + pageIndex * page.pageWidth;
+    if (Math.abs(el.scrollLeft - target) >= 0.5) el.scrollLeft = target;
+  }, [currentMs, playing, pxPerMs, pagingTail, viewportWidth, totalMs]);
+
+  useEffect(() => {
+    if (!videoFile || !roundedVideoDurationMs) {
+      setThumbnailState({ status: 'idle', frames: [] });
+      return undefined;
+    }
+    if (typeof window.voxsub?.getVideoThumbnails !== 'function') {
+      setThumbnailState({ status: 'error', frames: [] });
+      return undefined;
+    }
+    let cancelled = false;
+    setThumbnailState({ status: 'loading', frames: [] });
+    window.voxsub.getVideoThumbnails({ source: videoFile, durationMs: roundedVideoDurationMs })
+      .then((result) => {
+        if (cancelled) return;
+        if (result?.ok && Array.isArray(result.frames) && result.frames.length) {
+          setThumbnailState({ status: 'ready', frames: result.frames });
+        } else {
+          setThumbnailState({ status: 'error', frames: [] });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setThumbnailState({ status: 'error', frames: [] });
+      });
+    return () => { cancelled = true; };
+  }, [videoFile, roundedVideoDurationMs]);
 
   const startDrag = (event, cue) => {
     if (event.button !== 0) return;
@@ -94,7 +251,7 @@ export default function EditorTimeline({
       moved: false,
       live: { startMs: cue.startMs, endMs: cue.endMs },
     };
-    onSelect(cue.id, { seek: false });
+    onSelect(cue.id, { seek: false, revealList: true });
   };
 
   const moveDrag = (event) => {
@@ -125,7 +282,7 @@ export default function EditorTimeline({
     if (drag.moved && drag.live) {
       onChangeTime(drag.id, drag.live);
     } else {
-      onSeek(cue.startMs);
+      onSeek(cue.startMs, { pause: true });
     }
   };
 
@@ -134,13 +291,109 @@ export default function EditorTimeline({
     setPreview(null);
   };
 
+  const timeAtClientX = (clientX) => {
+    const inner = scrollRef.current?.querySelector('.ed-timeline-inner');
+    if (!inner) return 0;
+    const rect = inner.getBoundingClientRect();
+    return Math.max(0, Math.min(totalMs, Math.round((clientX - rect.left) / pxPerMs)));
+  };
+
+  const edgeScrollSpeed = (clientX) => {
+    const el = scrollRef.current;
+    if (!el) return 0;
+    const bounds = el.getBoundingClientRect();
+    const zone = Math.min(EDGE_SCROLL_ZONE, bounds.width / 4);
+    if (clientX >= bounds.right - zone) {
+      const intensity = Math.min(1, (clientX - (bounds.right - zone)) / zone);
+      return EDGE_SCROLL_MIN + (EDGE_SCROLL_MAX - EDGE_SCROLL_MIN) * intensity;
+    }
+    if (clientX <= bounds.left + zone) {
+      const intensity = Math.min(1, ((bounds.left + zone) - clientX) / zone);
+      return -(EDGE_SCROLL_MIN + (EDGE_SCROLL_MAX - EDGE_SCROLL_MIN) * intensity);
+    }
+    return 0;
+  };
+
+  const stopPlayheadDrag = () => {
+    const drag = playheadDragRef.current;
+    if (!drag) return;
+    playheadDragRef.current = null;
+    if (drag.raf) cancelAnimationFrame(drag.raf);
+    window.removeEventListener('pointermove', drag.move);
+    window.removeEventListener('pointerup', drag.up);
+    window.removeEventListener('pointercancel', drag.cancel);
+  };
+
+  useEffect(() => stopPlayheadDrag, []);
+
+  const startPlayheadDrag = (event) => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    stopPlayheadDrag();
+    const pointerId = event.pointerId;
+    try {
+      event.currentTarget.setPointerCapture?.(pointerId);
+    } catch {
+      // Window-level listeners below still keep the drag alive without capture.
+    }
+    const drag = { pointerId, clientX: event.clientX, lastMs: null, lastFrame: 0, raf: 0 };
+    const seekToPointer = () => {
+      const active = playheadDragRef.current;
+      if (!active || active.pointerId !== pointerId) return;
+      const ms = timeAtClientX(active.clientX);
+      if (ms === active.lastMs) return;
+      active.lastMs = ms;
+      onSeek(ms, { pause: true });
+    };
+    const move = (moveEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const active = playheadDragRef.current;
+      if (!active) return;
+      active.clientX = moveEvent.clientX;
+      seekToPointer();
+    };
+    const up = (upEvent) => {
+      if (upEvent.pointerId === pointerId) stopPlayheadDrag();
+    };
+    const cancel = (cancelEvent) => {
+      if (cancelEvent.pointerId === pointerId) stopPlayheadDrag();
+    };
+    const tick = (now) => {
+      const active = playheadDragRef.current;
+      if (!active || active.pointerId !== pointerId) return;
+      const elapsed = active.lastFrame ? Math.min(50, Math.max(0, now - active.lastFrame)) : 0;
+      active.lastFrame = now;
+      const el = scrollRef.current;
+      const speed = edgeScrollSpeed(active.clientX);
+      if (el && elapsed > 0 && speed !== 0) {
+        const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+        const next = Math.max(0, Math.min(maxScroll, el.scrollLeft + (speed * elapsed) / 1000));
+        if (next !== el.scrollLeft) el.scrollLeft = next;
+        seekToPointer();
+      }
+      active.raf = requestAnimationFrame(tick);
+    };
+    Object.assign(drag, { move, up, cancel });
+    playheadDragRef.current = drag;
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    seekToPointer();
+    drag.raf = requestAnimationFrame(tick);
+  };
+
+  const onPlayheadKeyDown = (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const step = event.shiftKey ? 1000 : 100;
+    const delta = event.key === 'ArrowRight' ? step : -step;
+    onSeek(Math.max(0, Math.min(totalMs, Math.round(currentMs) + delta)), { pause: true });
+  };
+
   const trackClick = (event) => {
     if (event.target.closest?.('.ed-cue')) return;
-    const inner = event.currentTarget.querySelector('.ed-timeline-inner');
-    if (!inner) return;
-    const rect = inner.getBoundingClientRect();
-    const ms = Math.max(0, Math.round((event.clientX - rect.left) / pxPerMs));
-    onSeek(ms);
+    onSeek(timeAtClientX(event.clientX));
   };
 
   return (
@@ -150,11 +403,25 @@ export default function EditorTimeline({
         <span className="ed-timeline-time mono">
           {formatClock(currentMs)} / {formatClock(totalMs)}
         </span>
+        <span className="ed-timeline-legend">
+          <span><i className="ed-legend-dot source" />{t('editor.trackSource')}</span>
+          <span><i className="ed-legend-dot target" />{t('editor.trackTarget')}</span>
+        </span>
         <span className="ed-timeline-hint">{t('editor.timelineHint')}</span>
         <div className="ed-timeline-zoom">
-          <button className="btn small ghost" type="button" onClick={() => setZoom((v) => Math.max(1, v / 1.6))}>−</button>
-          <button className="btn small ghost" type="button" onClick={fit}>{t('editor.fit')}</button>
-          <button className="btn small ghost" type="button" onClick={() => setZoom((v) => Math.min(60, v * 1.6))}>＋</button>
+          <button className="btn small ghost" type="button" onClick={() => setZoom((v) => Math.max(ZOOM_MIN, v / 1.6))}>−</button>
+          <input
+            className="ed-zoom-slider"
+            type="range"
+            min={0}
+            max={ZOOM_SLIDER_STEPS}
+            step={1}
+            value={zoomSliderValue}
+            onChange={(event) => setZoom(sliderToZoom(event.target.value))}
+            aria-label={t('editor.zoomLevel')}
+            style={{ '--zoom-progress': `${(zoomSliderValue / ZOOM_SLIDER_STEPS) * 100}%` }}
+          />
+          <button className="btn small ghost" type="button" onClick={() => setZoom((v) => Math.min(ZOOM_MAX, v * 1.6))}>＋</button>
         </div>
       </div>
       <div className="ed-timeline-scroll" ref={scrollRef} onClick={trackClick}>
@@ -166,46 +433,133 @@ export default function EditorTimeline({
               </span>
             ))}
           </div>
-          <div className="ed-lanes" style={{ height: MAX_LANES * LANE_HEIGHT + 8 }}>
-            {cues.map((cue, index) => {
-              const shown = preview && preview.id === cue.id ? preview : cue;
-              const left = shown.startMs * pxPerMs;
-              const boxWidth = Math.max(4, (shown.endMs - shown.startMs) * pxPerMs);
-              const empty = !String(cue.targetText ?? '').trim();
-              const classes = [
-                'ed-cue',
-                selectedId === cue.id ? 'selected' : '',
-                activeId === cue.id ? 'active' : '',
-                empty ? 'empty' : '',
-                cue.fallback ? 'fallback' : '',
-                cue.edited ? 'edited' : '',
-              ].filter(Boolean).join(' ');
-              return (
-                <div
-                  key={cue.id}
-                  data-cue={cue.id}
-                  className={classes}
-                  style={{ left, width: boxWidth, top: laneTop(cue.id), height: CUE_HEIGHT }}
-                  onPointerDown={(event) => startDrag(event, cue)}
-                  onPointerMove={moveDrag}
-                  onPointerUp={(event) => endDrag(event, cue)}
-                  onPointerCancel={cancelDrag}
-                  onClick={(event) => event.stopPropagation()}
-                  title={`${index + 1}. ${cue.targetText || cue.sourceText}`}
-                >
-                  <span data-handle="start" className="ed-cue-handle start" />
-                  <span className="ed-cue-label">
-                    <b className="mono">{index + 1}</b>
-                    {boxWidth >= 48 && (
-                      <span>{String(cue.targetText || cue.sourceText || '').replace(/\s+/g, ' ').slice(0, 40)}</span>
-                    )}
-                  </span>
-                  <span data-handle="end" className="ed-cue-handle end" />
-                </div>
-              );
-            })}
+          <div className="ed-lanes" style={{ paddingTop: RULER_HEIGHT }}>
+            {laneCues.map((groupCues, lane) => (
+              <div
+                key={`group-${lane}`}
+                className="ed-cue-group"
+                style={{ marginBottom: lane === laneCues.length - 1 ? 0 : GROUP_GAP }}
+              >
+                {['source', 'target'].map((track) => {
+                  let previousRight = null;
+                  const isSource = track === 'source';
+                  return (
+                    <div
+                      key={track}
+                      className={`ed-cue-row ed-cue-row-${track}`}
+                      style={{ minHeight: CUE_HEIGHT, marginTop: isSource ? 0 : ROW_GAP }}
+                    >
+                      {groupCues.map(({ cue, index }) => {
+                        const shown = preview && preview.id === cue.id ? preview : cue;
+                        const startPx = shown.startMs * pxPerMs;
+                        const endPx = shown.endMs * pxPerMs;
+                        const marginLeft = previousRight === null
+                          ? startPx + CUE_INSET
+                          : startPx + CUE_INSET - previousRight;
+                        const boxWidth = Math.max(2, endPx - startPx - CUE_INSET * 2);
+                        previousRight = startPx + CUE_INSET + boxWidth;
+                        const empty = !String(cue.targetText ?? '').trim();
+                        const sourceText = String(cue.sourceText ?? '').replace(/\s+/g, ' ').trim();
+                        const targetText = String(cue.targetText ?? '').replace(/\s+/g, ' ').trim();
+                        const showText = boxWidth >= 30;
+                        const showNumber = boxWidth >= 84;
+                        const compact = !showText;
+                        const states = [
+                          selectedId === cue.id ? 'selected' : '',
+                          activeId === cue.id ? 'active' : '',
+                          empty ? 'empty' : '',
+                          cue.fallback ? 'fallback' : '',
+                          cue.edited ? 'edited' : '',
+                        ].filter(Boolean).join(' ');
+                        const boxText = isSource ? (sourceText || '—') : (targetText || t('editor.empty'));
+                        return (
+                          <div
+                            key={cue.id}
+                            data-cue={cue.id}
+                            data-track={track}
+                            className={`ed-cue ed-cue-${track}${compact ? ' compact' : ''}${states ? ` ${states}` : ''}`}
+                            style={{ marginLeft, width: boxWidth, minHeight: CUE_HEIGHT }}
+                            onPointerDown={(event) => startDrag(event, cue)}
+                            onPointerMove={moveDrag}
+                            onPointerUp={(event) => endDrag(event, cue)}
+                            onPointerCancel={cancelDrag}
+                            onClick={(event) => event.stopPropagation()}
+                            title={`${index + 1}. ${sourceText}\n${targetText || t('editor.empty')}`}
+                          >
+                            <span data-handle="start" className="ed-cue-handle start" />
+                            {isSource && showNumber && <b className="ed-cue-number mono">{index + 1}</b>}
+                            {showText && <span className="ed-cue-text">{boxText}</span>}
+                            <span data-handle="end" className="ed-cue-handle end" />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
           </div>
-          <div className="ed-playhead" style={{ left: Math.max(0, currentMs * pxPerMs) }} />
+          {hasVideoTrack && (
+            <div
+              className="ed-video-lane"
+              style={{ marginTop: VIDEO_TRACK_GAP, height: VIDEO_TRACK_HEIGHT }}
+            >
+              <div
+                className="ed-video-track"
+                style={{ width: clipWidth }}
+                aria-label={t('editor.videoTrack')}
+              >
+                <div className="ed-video-track-head">
+                  <span className="ed-video-track-name">{videoName}</span>
+                  <span className="ed-video-track-duration mono">{formatClock(Math.round(durationMs))}</span>
+                </div>
+                <div className="ed-video-film">
+                  {thumbnailState.status === 'ready' ? (
+                    Array.from({ length: videoTileCount }, (_, tile) => {
+                      const centerMs = ((tile + 0.5) * VIDEO_TILE_WIDTH) / pxPerMs;
+                      const frameIndex = Math.min(
+                        thumbnailState.frames.length - 1,
+                        Math.max(0, Math.floor((centerMs / durationMs) * thumbnailState.frames.length)),
+                      );
+                      return (
+                        <img
+                          key={tile}
+                          className="ed-video-tile"
+                          src={window.voxsub.mediaUrl(thumbnailState.frames[frameIndex])}
+                          alt=""
+                          draggable={false}
+                          style={{ width: VIDEO_TILE_WIDTH }}
+                        />
+                      );
+                    })
+                  ) : (
+                    <span className={`ed-video-film-state${thumbnailState.status === 'error' ? ' error' : ''}`}>
+                      {thumbnailState.status === 'error'
+                        ? t('editor.videoThumbnailsFailed')
+                        : t('editor.videoThumbnailsLoading')}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+          <div
+            className="ed-playhead"
+            style={{ left: Math.max(0, currentMs * pxPerMs) }}
+            role="slider"
+            aria-label={t('editor.timeline')}
+            aria-valuemin={0}
+            aria-valuemax={Math.round(totalMs)}
+            aria-valuenow={Math.round(Math.max(0, Math.min(totalMs, currentMs)))}
+            tabIndex={0}
+            onPointerDown={startPlayheadDrag}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={onPlayheadKeyDown}
+          >
+            <span className="ed-playhead-hit" />
+            <span className="ed-playhead-handle" />
+            <span className="ed-playhead-line" />
+          </div>
         </div>
       </div>
     </section>

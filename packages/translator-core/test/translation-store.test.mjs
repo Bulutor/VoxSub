@@ -89,3 +89,44 @@ test('sorts by start time for export and summarizes flags', () => {
   assert.equal(summarizeTranslation(cues).flagged, 1);
   assert.equal(summarizeTranslation(cues).flagCounts.empty, 1);
 });
+
+test('persists the review decision and candidate for audit', () => {
+  const dir = tempJob();
+  createTranslationDraft(dir, {
+    jobId: 'job-review',
+    cues: [{
+      ...cues[0],
+      riskReasons: ['number_or_unit'],
+      review: {
+        selected: true,
+        reasons: ['flagged', 'high_risk'],
+        riskReasons: ['number_or_unit'],
+        model: 'hy-mt-7b',
+        draftFlags: [{ code: 'number_missing', detail: '8' }],
+        candidateText: '价格8泰铢',
+        candidateFlags: [],
+        similarity: 0.45,
+        outcome: 'accepted',
+        judge: { model: 'qwen3.5-4b', verdict: 'candidate_ok', reason: 'paraphrase' },
+        ignored: 'must not be persisted',
+      },
+    }],
+  });
+  const current = readTranslationDraft(dir);
+  const machine = JSON.parse(fs.readFileSync(path.join(dir, 'work', 'translation.machine.json'), 'utf8'));
+  assert.deepEqual(current.cues[0].review, {
+    selected: true,
+    reasons: ['flagged', 'high_risk'],
+    riskReasons: ['number_or_unit'],
+    model: 'hy-mt-7b',
+    draftFlags: [{ code: 'number_missing', detail: '8' }],
+    candidateText: '价格8泰铢',
+    candidateFlags: [],
+    similarity: 0.45,
+    outcome: 'accepted',
+    judge: { model: 'qwen3.5-4b', verdict: 'candidate_ok', reason: 'paraphrase' },
+  });
+  assert.deepEqual(current.cues[0].riskReasons, ['number_or_unit']);
+  assert.equal(machine.cues[0].review.outcome, 'accepted');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -250,6 +250,7 @@ def main() -> int:
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--language", default="auto")
     parser.add_argument("--qwen-batch", type=int, default=8)
+    parser.add_argument("--work-dir", default=None)
     parser.add_argument("--download-only", action="store_true")
     args = parser.parse_args()
 
@@ -267,7 +268,11 @@ def main() -> int:
             args.device = "cpu"
 
     started = time.time()
-    work_dir = Path(tempfile.mkdtemp(prefix="voxsub-qwen-"))
+    if args.work_dir:
+        work_dir = Path(args.work_dir)
+        work_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        work_dir = Path(tempfile.mkdtemp(prefix="voxsub-qwen-"))
     try:
         wav = extract_wav(args.input, work_dir)
         rows, info, whisper_load, whisper_device, whisper_compute = whisper_segments(wav, args)

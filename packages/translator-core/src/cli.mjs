@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseSrt, serializeSrt } from './srt.mjs';
 import { detectLanguage } from './detect.mjs';
-import { LANGS, SUPPORTED_LANGS, DEFAULT_DRAFT_MODEL, DEFAULT_REVIEW_MODEL, DEFAULT_KEEP_ALIVE, profileForModel, resolveReviewProfile } from './config.mjs';
+import { LANGS, SUPPORTED_LANGS, DEFAULT_DRAFT_MODEL, DEFAULT_REVIEW_MODEL, DEFAULT_KEEP_ALIVE, DEFAULT_ASR_MODEL, profileForModel, resolveReviewProfile } from './config.mjs';
 import { translateCues } from './pipeline.mjs';
 import { health, listModels } from './ollama.mjs';
 import { transcribe, isMediaFile } from './asr.mjs';
@@ -19,7 +19,7 @@ function parseArgs(argv) {
     draftModel: DEFAULT_DRAFT_MODEL,
     reviewModel: DEFAULT_REVIEW_MODEL,
     keepAlive: DEFAULT_KEEP_ALIVE,
-    asrModel: process.env.VOXSUB_ASR_MODEL || 'small',
+    asrModel: process.env.VOXSUB_ASR_MODEL || DEFAULT_ASR_MODEL,
     asrDevice: process.env.VOXSUB_ASR_DEVICE || 'cpu',
     asrCompute: process.env.VOXSUB_ASR_COMPUTE || 'int8',
   };
@@ -58,14 +58,14 @@ function usage() {
     '  --source <auto|zh|th|ja|ko|en>   default auto (video uses ASR language ID)',
     '  --review <off|flagged|all>       default flagged',
     '  --draft-model <id|tag>           default qwen3.5-4b',
-    '  --review-model <auto|off|id|tag> default auto (blind-test routing)',
+    '  --review-model <auto|off|id|tag> default auto (HY-MT review for every supported direction)',
     '  --keep-alive <2h|4h|8h|forever>  Ollama model residency, default 2h',
     '  --bilingual                      also write <base>.bilingual.srt',
     '  --out <dir|file.srt>             default out',
     '  --limit <n>                      only first n cues (debug)',
     '  --dry-run                        parse + detect, no model calls (SRT only)',
     '  --ollama <url>                   default http://127.0.0.1:11434',
-    '  --asr-model <name>               default small',
+    '  --asr-model <name>               default large-v3',
     '  --asr-device <cpu|cuda|auto>     default cpu',
     '  --asr-compute <int8|float16>     default int8',
     '  --asr-python <path>              default .venv-asr/Scripts/python.exe',

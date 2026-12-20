@@ -4,7 +4,7 @@
 import path from 'node:path';
 import { runJob } from './job.mjs';
 import { disposeAsrSession } from './asr.mjs';
-import { DEFAULT_DRAFT_MODEL, DEFAULT_REVIEW_MODEL, DEFAULT_KEEP_ALIVE } from './config.mjs';
+import { DEFAULT_DRAFT_MODEL, DEFAULT_REVIEW_MODEL, DEFAULT_KEEP_ALIVE, DEFAULT_ASR_MODEL } from './config.mjs';
 
 function parseArgs(argv) {
   const out = {
@@ -20,7 +20,7 @@ function parseArgs(argv) {
     asrPersistent: false,
     asrGapFill: true,
     glossary: '',
-    asrModel: process.env.VOXSUB_ASR_MODEL || 'small',
+    asrModel: process.env.VOXSUB_ASR_MODEL || DEFAULT_ASR_MODEL,
     asrDevice: process.env.VOXSUB_ASR_DEVICE || 'cpu',
     asrCompute: process.env.VOXSUB_ASR_COMPUTE || 'int8',
   };

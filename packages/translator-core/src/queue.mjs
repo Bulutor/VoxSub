@@ -16,6 +16,18 @@ export {
   diffAgainstMachine,
   validateForExport,
 } from './translation-store.mjs';
+export {
+  EXTERNAL_REVIEW_PROMPT,
+  MAX_EXTERNAL_REVIEW_BYTES,
+  ExternalReviewError,
+  externalReviewPaths,
+  readExternalReviewState,
+  describeExternalReview,
+  prepareExternalReview,
+  inspectExternalReview,
+  applyExternalReview,
+  saveTaskGlossary,
+} from './external-review.mjs';
 
 function plain(job) {
   const { abort, ...rest } = job;
@@ -31,6 +43,7 @@ export class JobQueue extends EventEmitter {
     exporter = exportJob,
     persistPath = null,
     jobsDir = null,
+    allowedRoots = null,
   } = {}) {
     super();
     this.concurrency = Math.max(1, concurrency);
@@ -38,6 +51,10 @@ export class JobQueue extends EventEmitter {
     this.exporter = exporter;
     this.persistPath = persistPath;
     this.jobsDir = jobsDir ? path.resolve(jobsDir) : null;
+    // A user-configurable output directory can change between jobs. allowedRoots
+    // may be an array or a function; it supplements the historical jobsDir so
+    // old jobs remain deletable after the setting changes.
+    this.allowedRoots = allowedRoots;
     this.jobs = new Map();
     this.order = [];
     this.running = 0;
@@ -58,6 +75,11 @@ export class JobQueue extends EventEmitter {
           job.error = 'interrupted by app restart';
           job.stage = 'failed';
           job.progress = 0;
+        }
+        // Jobs persisted by older builds only carry the English error string.
+        if (job.state === 'failed' && !job.errorCode
+          && (job.error === 'source and target must differ' || /matches target language/i.test(job.error ?? ''))) {
+          job.errorCode = 'SAME_LANGUAGE';
         }
         this.jobs.set(job.id, job);
         this.order.push(job.id);
@@ -105,6 +127,7 @@ export class JobQueue extends EventEmitter {
       jobDir: null,
       result: null,
       error: null,
+      errorCode: null,
       createdAt: new Date().toISOString(),
     };
     this.jobs.set(id, job);
@@ -177,11 +200,17 @@ export class JobQueue extends EventEmitter {
   }
 
   removeJobDir(jobDir) {
-    if (!this.jobsDir) return;
-    const root = path.resolve(this.jobsDir);
+    const extra = typeof this.allowedRoots === 'function' ? this.allowedRoots() : this.allowedRoots;
+    const roots = [this.jobsDir, ...(Array.isArray(extra) ? extra : [])]
+      .filter(Boolean)
+      .map((root) => path.resolve(root));
+    if (!roots.length) return;
     const target = path.resolve(jobDir);
-    const prefix = root.endsWith(path.sep) ? root : root + path.sep;
-    if (!target.startsWith(prefix)) throw new Error(`refusing to delete outside jobs dir: ${target}`);
+    const inside = roots.some((root) => {
+      const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+      return target.startsWith(prefix);
+    });
+    if (!inside) throw new Error(`refusing to delete outside jobs dir: ${target}`);
     if (!fs.existsSync(target)) return;
     fs.rmSync(target, { recursive: true, force: true });
   }
@@ -212,6 +241,8 @@ export class JobQueue extends EventEmitter {
     job.state = 'exporting';
     job.stage = 'export';
     job.progress = 60;
+    job.error = null;
+    job.errorCode = null;
     this.emit('update', plain(job));
     this.persist();
     this.exporting = true;
@@ -240,6 +271,7 @@ export class JobQueue extends EventEmitter {
         job.state = 'done';
         job.stage = 'done';
         job.progress = 100;
+        job.errorCode = null;
         job.result = { ...(job.result ?? {}), ...result, pending: false, calibratable: true };
       }
     } catch (err) {
@@ -252,6 +284,7 @@ export class JobQueue extends EventEmitter {
         job.state = 'failed';
         job.stage = 'failed';
         job.error = String(err?.message ?? err);
+        job.errorCode = err?.code ? String(err.code) : null;
       }
     } finally {
       delete job.abort;
@@ -259,6 +292,33 @@ export class JobQueue extends EventEmitter {
       this.emit('update', plain(job));
       this.persist();
     }
+  }
+
+  /**
+   * Retry a failed/canceled job. A job that already has a review draft goes
+   * straight back to the exporter; a job that failed before review (or was
+   * canceled while preparing) discards its partial job folder and is re-queued
+   * with the same options.
+   */
+  async retry(id) {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error('job not found');
+    if (job.state !== 'failed' && job.state !== 'canceled') return false;
+    if (job.errorCode === 'SAME_LANGUAGE') return false;
+    if (job.result?.calibratable) return this.startExport(id);
+    const jobDir = job.jobDir || job.result?.jobDir || null;
+    if (jobDir) this.removeJobDir(jobDir);
+    job.state = 'queued';
+    job.stage = 'queued';
+    job.progress = 0;
+    job.error = null;
+    job.errorCode = null;
+    job.jobDir = null;
+    job.result = null;
+    this.emit('update', plain(job));
+    this.persist();
+    queueMicrotask(() => this.pump());
+    return true;
   }
 
   async pump() {
@@ -311,6 +371,7 @@ export class JobQueue extends EventEmitter {
           next.state = 'failed';
           next.stage = 'failed';
           next.error = String(err?.message ?? err);
+          next.errorCode = err?.code ? String(err.code) : null;
         }
       } finally {
         delete next.abort;

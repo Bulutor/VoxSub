@@ -31,6 +31,40 @@ function cleanFlag(flag) {
   return { code, detail: String(flag?.detail ?? '').slice(0, 500) };
 }
 
+function cleanFlagList(flags) {
+  return Array.isArray(flags) ? flags.map(cleanFlag).filter(Boolean) : [];
+}
+
+function cleanStringList(values, max = 8, length = 48) {
+  return Array.isArray(values)
+    ? values.map((value) => String(value).slice(0, length)).slice(0, max)
+    : [];
+}
+
+function cleanReview(review) {
+  if (!review || typeof review !== 'object') return null;
+  const similarity = Number(review.similarity);
+  const judge = review.judge && typeof review.judge === 'object'
+    ? {
+      model: review.judge.model ? String(review.judge.model).slice(0, 100) : null,
+      verdict: review.judge.verdict ? String(review.judge.verdict).slice(0, 32) : null,
+      reason: review.judge.reason ? String(review.judge.reason).slice(0, 500) : null,
+    }
+    : null;
+  return {
+    selected: Boolean(review.selected),
+    reasons: Array.isArray(review.reasons) ? review.reasons.map((item) => String(item).slice(0, 48)).slice(0, 8) : [],
+    riskReasons: cleanStringList(review.riskReasons),
+    model: review.model ? String(review.model).slice(0, 100) : null,
+    draftFlags: cleanFlagList(review.draftFlags),
+    candidateText: review.candidateText == null ? null : cleanText(review.candidateText, 8000),
+    candidateFlags: cleanFlagList(review.candidateFlags),
+    similarity: Number.isFinite(similarity) ? similarity : null,
+    outcome: review.outcome ? String(review.outcome).slice(0, 64) : null,
+    judge,
+  };
+}
+
 export function sanitizeCue(cue, index = 0) {
   const source = cue && typeof cue === 'object' ? cue : {};
   const id = typeof source.id === 'string' && source.id.trim()
@@ -43,10 +77,12 @@ export function sanitizeCue(cue, index = 0) {
     sourceText: cleanText(source.sourceText),
     targetText: cleanText(source.targetText),
     draftText: cleanText(source.draftText),
-    flags: Array.isArray(source.flags) ? source.flags.map(cleanFlag).filter(Boolean) : [],
+    flags: cleanFlagList(source.flags),
     reviewed: Boolean(source.reviewed),
     edited: Boolean(source.edited),
     fallback: Boolean(source.fallback),
+    riskReasons: cleanStringList(source.riskReasons),
+    review: cleanReview(source.review),
   };
 }
 

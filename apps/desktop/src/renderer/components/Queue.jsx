@@ -2,7 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import JobCard from './JobCard';
 
-export default function Queue({ jobs, jobsDir, onOpen, onPreview, onCancel, onRemove, onEdit, onExport }) {
+export default function Queue({ jobs, jobsDir, onOpen, onPreview, onCancel, onRemove, onEdit, onExport, onRetry }) {
   const { t } = useTranslation();
   const sorted = [...jobs].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 
@@ -26,6 +26,7 @@ export default function Queue({ jobs, jobsDir, onOpen, onPreview, onCancel, onRe
             onRemove={onRemove}
             onEdit={onEdit}
             onExport={onExport}
+            onRetry={onRetry}
           />
         ))}
         {!sorted.length && (

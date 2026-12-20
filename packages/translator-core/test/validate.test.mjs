@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateCue, isHardFailure, targetScriptRatio } from '../src/validate.mjs';
+import { validateCue, isHardFailure, targetScriptRatio, extractNumbers } from '../src/validate.mjs';
 
 test('accepts a normal Thai translation', () => {
   const flags = validateCue({ source: '你好', target: 'สวัสดี', targetLang: 'th' });
@@ -25,4 +25,88 @@ test('flags missing numbers and tags', () => {
 test('script ratio is language-aware', () => {
   assert.ok(targetScriptRatio('สวัสดีครับ', 'th') > 0.9);
   assert.ok(targetScriptRatio('hello', 'th') < 0.1);
+});
+
+test('accepts localized digits and still flags a truly missing number', () => {
+  const ok = validateCue({
+    source: '早上 8 点出发',
+    target: 'เวลา ๘ โมงเช้า',
+    targetLang: 'th',
+  });
+  assert.equal(ok.some((flag) => flag.code === 'number_missing'), false);
+  assert.deepEqual(extractNumbers('ราคา ๑,๒๐๐ บาท'), ['1200']);
+  const missing = validateCue({
+    source: '早上 8 点出发',
+    target: 'เวลาแปดโมงเช้า',
+    targetLang: 'th',
+  });
+  assert.ok(missing.some((flag) => flag.code === 'number_missing'));
+});
+
+test('flags a kanji-only output for Japanese target as script-ambiguous', () => {
+  const han = validateCue({ source: 'This is a test sentence.', target: '这是一个中文句子', targetLang: 'ja' });
+  assert.ok(han.some((flag) => flag.code === 'ja_without_kana'));
+  assert.equal(isHardFailure(han), false);
+  const japanese = validateCue({ source: 'This is a test sentence.', target: 'これは日本語の文章です', targetLang: 'ja' });
+  assert.equal(japanese.some((flag) => flag.code === 'ja_without_kana'), false);
+});
+
+test('flags glossary terms that are missing from the target', () => {
+  const glossary = [{ source: 'Quantum entanglement', target: '量子纠缠' }];
+  const ok = validateCue({
+    source: 'Quantum entanglement is spooky.',
+    target: '量子纠缠很奇妙。',
+    targetLang: 'zh',
+    glossary,
+  });
+  assert.equal(ok.some((flag) => flag.code === 'term_missing'), false);
+  const missing = validateCue({
+    source: 'Quantum entanglement is spooky.',
+    target: '这种量子现象很奇妙。',
+    targetLang: 'zh',
+    glossary,
+  });
+  assert.ok(missing.some((flag) => flag.code === 'term_missing'));
+});
+
+test('flags code-like protected tokens that disappeared from the target', () => {
+  const flags = validateCue({
+    source: '用 Python3.12 和 GPT-4 写代码',
+    target: '用工具写代码',
+    targetLang: 'zh',
+  });
+  const tokenFlag = flags.find((flag) => flag.code === 'token_missing');
+  assert.ok(tokenFlag);
+  assert.match(tokenFlag.detail, /Python3\.12/);
+  assert.match(tokenFlag.detail, /GPT-4/);
+});
+
+test('flags obvious immediate repetition and unbalanced delimiters', () => {
+  const repeated = validateCue({
+    source: '谢谢你的帮助',
+    target: '谢谢你的帮助谢谢你的帮助',
+    targetLang: 'zh',
+  });
+  assert.ok(repeated.some((flag) => flag.code === 'repetition'));
+  const unbalanced = validateCue({
+    source: '他说了一句话',
+    target: '他说：“你好',
+    targetLang: 'zh',
+  });
+  assert.ok(unbalanced.some((flag) => flag.code === 'delimiter_unbalanced'));
+});
+
+test('length_outlier only fires on gross anomalies across scripts', () => {
+  const normalEnglish = validateCue({
+    source: '在上集我們聊到了',
+    target: 'In the last episode, we discussed',
+    targetLang: 'en',
+  });
+  assert.equal(normalEnglish.some((flag) => flag.code === 'length_outlier'), false);
+  const gross = validateCue({
+    source: '你好',
+    target: 'this is a deliberately absurdly long output for a two character source '.repeat(3),
+    targetLang: 'en',
+  });
+  assert.ok(gross.some((flag) => flag.code === 'length_outlier'));
 });

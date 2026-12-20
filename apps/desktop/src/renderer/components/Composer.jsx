@@ -67,7 +67,7 @@ export default function Composer({
       : labelForModel(models, form.reviewModel, form.reviewModel);
   const asr = asrModels.find((item) => item.id === form.asrModel);
   const asrLabel = asr
-    ? `${asr.label}${asr.downloaded ? '' : ` · ${t('model.notDownloaded')}`}`
+    ? `${asr.label}${asr.recommendedAsr ? t('model.recommendedTag') : ''}${asr.downloaded ? '' : ` · ${t('model.notInstalled')}`}`
     : form.asrModel;
 
   return (

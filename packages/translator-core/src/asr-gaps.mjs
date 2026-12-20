@@ -1,20 +1,39 @@
 /**
- * ASR gap compensation.
+ * ASR gap repair driven by speech coverage.
  *
- * faster-whisper's VAD can drop long stretches that contain speech mixed with
- * music or applause. This module finds interior gaps in the ASR SRT and runs a
- * second, VAD-free pass over just those windows, then merges the recovered
- * cues back into the timeline.
+ * A gap between subtitle cues is not proof that speech is missing, and the
+ * absence of a timestamp gap is not proof that all speech is covered. This
+ * module:
+ *
+ *   1. runs Silero VAD over the audio once (fast, no Whisper model needed),
+ *   2. subtracts the subtitle timeline from the speech regions to find
+ *      uncovered speech,
+ *   3. re-transcribes only those regions, one small VAD speech chunk at a time
+ *      (long windows are what lets Whisper skip a whole stretch of speech),
+ *   4. accepts a row only when it lands mostly on uncovered speech and does
+ *      not duplicate an existing cue,
+ *   5. re-audits coverage and reports what is still missing.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseSrt, serializeSrt } from './srt.mjs';
-import { transcribe } from './asr.mjs';
+import { scanSpeechSpans, transcribe } from './asr.mjs';
 import { extractAudioSegment } from './ffmpeg.mjs';
-
-export const DEFAULT_GAP_THRESHOLD_MS = 8_000;
-export const DEFAULT_MAX_GAP_MS = 180_000;
+import {
+  DEFAULT_COVERAGE_TOLERANCE_MS,
+  DEFAULT_MIN_MISSING_MS,
+  DEFAULT_REPAIR_JOIN_GAP_MS,
+  DEFAULT_REPAIR_MAX_UNIT_MS,
+  DEFAULT_REPAIR_PAD_MS,
+  DEFAULT_REPAIR_UNIT_OVERLAP_MS,
+  clipSpans,
+  findUncoveredSpeech,
+  groupUncoveredSpeech,
+  planRepairWindows,
+  selectRecoveredCues,
+  sumSpans,
+} from './asr-coverage.mjs';
 
 function throwIfAborted(signal) {
   if (!signal?.aborted) return;
@@ -23,38 +42,9 @@ function throwIfAborted(signal) {
   throw err;
 }
 
-/**
- * @param {{startMs:number,endMs:number,text:string}[]} cues
- * @returns {{startMs:number,endMs:number,durationMs:number}[]}
- */
-export function detectGaps(cues, {
-  thresholdMs = DEFAULT_GAP_THRESHOLD_MS,
-  maxGapMs = DEFAULT_MAX_GAP_MS,
-} = {}) {
-  const sorted = [...cues].sort((a, b) => a.startMs - b.startMs);
-  const gaps = [];
-  for (let i = 1; i < sorted.length; i++) {
-    const startMs = sorted[i - 1].endMs;
-    const endMs = sorted[i].startMs;
-    const durationMs = endMs - startMs;
-    if (durationMs < thresholdMs || durationMs > maxGapMs) continue;
-    gaps.push({ startMs, endMs, durationMs });
-  }
-  return gaps;
-}
-
-export function offsetCues(cues, offsetMs) {
-  return cues.map((cue) => ({
-    ...cue,
-    startMs: Math.max(0, cue.startMs + offsetMs),
-    endMs: Math.max(0, cue.endMs + offsetMs),
-  }));
-}
-
-export function mergeCues(base, extra) {
-  return [...base, ...extra]
-    .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
-    .map((cue, index) => ({ ...cue, index: index + 1 }));
+function ratio(coveredMs, totalMs) {
+  if (!(totalMs > 0)) return 1;
+  return Number(Math.min(1, Math.max(0, coveredMs / totalMs)).toFixed(4));
 }
 
 /**
@@ -71,7 +61,12 @@ export function mergeCues(base, extra) {
  *   persistent?:boolean,
  *   signal?:AbortSignal,
  *   thresholdMs?:number,
- *   maxGapMs?:number,
+ *   toleranceMs?:number,
+ *   joinGapMs?:number,
+ *   padMs?:number,
+ *   maxUnitMs?:number,
+ *   overlapMs?:number,
+ *   maxAttempts?:number,
  *   onProgress?:(done:number,total:number,gap:object)=>void,
  * }} opts
  */
@@ -87,97 +82,196 @@ export async function fillAsrGaps({
   modelDir,
   persistent = true,
   signal,
-  thresholdMs = DEFAULT_GAP_THRESHOLD_MS,
-  maxGapMs = DEFAULT_MAX_GAP_MS,
+  thresholdMs = DEFAULT_MIN_MISSING_MS,
+  toleranceMs = DEFAULT_COVERAGE_TOLERANCE_MS,
+  joinGapMs = DEFAULT_REPAIR_JOIN_GAP_MS,
+  padMs = DEFAULT_REPAIR_PAD_MS,
+  maxUnitMs = DEFAULT_REPAIR_MAX_UNIT_MS,
+  overlapMs = DEFAULT_REPAIR_UNIT_OVERLAP_MS,
+  maxAttempts = 2,
   onProgress,
 }) {
   throwIfAborted(signal);
   const raw = fs.readFileSync(srtPath, 'utf8');
   const cues = parseSrt(raw);
-  const gaps = detectGaps(cues, { thresholdMs, maxGapMs });
+  fs.mkdirSync(workDir, { recursive: true });
+
+  // Silero VAD is bundled with faster-whisper; this is a light Python pass,
+  // not another Whisper transcription.
+  const scan = await scanSpeechSpans({
+    input,
+    output: path.join(workDir, 'speech.json'),
+    python,
+    signal,
+  });
+  const speech = Array.isArray(scan.speech) ? scan.speech : [];
+  const durationMs = Number(scan.durationMs) || 0;
+  const plan = planRepairWindows({
+    speech,
+    cues,
+    durationMs,
+    toleranceMs,
+    minMissingMs: thresholdMs,
+    joinGapMs,
+    padMs,
+    maxUnitMs,
+    overlapMs,
+  });
+  const speechMs = sumSpans(plan.speech);
+  const missingBeforeMs = sumSpans(plan.uncovered);
   const report = {
     enabled: true,
+    method: 'vad-coverage',
     thresholdMs,
-    maxGapMs,
+    toleranceMs,
     totalBefore: cues.length,
     totalAfter: cues.length,
     added: 0,
-    gaps: [],
+    speechMs,
+    missingBeforeMs,
+    missingAfterMs: missingBeforeMs,
+    coverageBefore: ratio(speechMs - missingBeforeMs, speechMs),
+    coverageAfter: ratio(speechMs - missingBeforeMs, speechMs),
+    gaps: plan.gaps.map((gap) => ({
+      startMs: gap.startMs,
+      endMs: gap.endMs,
+      durationMs: gap.durationMs,
+      missingMs: gap.missingMs,
+      missingAfterMs: gap.missingMs,
+      added: 0,
+      attempts: 0,
+      status: 'pending',
+    })),
+    residual: [],
   };
-  if (!gaps.length) return report;
+  if (!plan.gaps.length) return report;
 
-  fs.mkdirSync(workDir, { recursive: true });
+  // Keep the pre-repair draft for diagnosis (same convention as before).
   const rawCopy = path.join(path.dirname(srtPath), 'original.asr.raw.srt');
   if (!fs.existsSync(rawCopy)) fs.writeFileSync(rawCopy, raw, 'utf8');
 
   const additions = [];
-  let done = 0;
-  for (const gap of gaps) {
-    throwIfAborted(signal);
-    const stem = `gap-${String(done + 1).padStart(2, '0')}`;
-    const wav = path.join(workDir, `${stem}.wav`);
-    const gapSrt = path.join(workDir, `${stem}.srt`);
-    try {
-      if (gap.durationMs > maxGapMs) {
-        report.gaps.push({ ...gap, filled: 0, status: 'skipped' });
-        continue;
-      }
-      await extractAudioSegment({
-        input,
-        startMs: gap.startMs,
-        endMs: gap.endMs,
-        out: wav,
-        signal,
-      });
-      await transcribe({
-        input: wav,
-        output: gapSrt,
-        model,
-        device,
-        computeType,
-        python,
-        modelDir,
-        persistent,
-        language,
-        vadFilter: false,
-        signal,
-      });
-      let rows = [];
-      if (fs.existsSync(gapSrt)) {
-        const text = fs.readFileSync(gapSrt, 'utf8').trim();
-        if (text) {
-          try {
-            rows = parseSrt(text);
-          } catch {
-            rows = [];
+  const errors = [];
+  const unitTotal = plan.units.length;
+  let unitsDone = 0;
+
+  for (let gapIndex = 0; gapIndex < plan.gaps.length; gapIndex++) {
+    const gapState = report.gaps[gapIndex];
+    const units = plan.units.filter((unit) => unit.gapIndex === gapIndex);
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const missingNow = sumSpans(clipSpans(
+        findUncoveredSpeech(speech, [...cues, ...additions], { toleranceMs }),
+        gapState,
+      ));
+      if (missingNow < thresholdMs) break;
+      gapState.attempts = attempt;
+
+      for (let unitIndex = 0; unitIndex < units.length; unitIndex++) {
+        const unit = units[unitIndex];
+        // Other units in this attempt may already have covered this window.
+        const stillMissing = clipSpans(
+          findUncoveredSpeech(speech, [...cues, ...additions], { toleranceMs }),
+          unit,
+        );
+        if (!stillMissing.length) continue;
+        throwIfAborted(signal);
+
+        const stem = `gap-${String(gapIndex + 1).padStart(2, '0')}-try-${attempt}-unit-${String(unitIndex + 1).padStart(2, '0')}`;
+        const wav = path.join(workDir, `${stem}.wav`);
+        const gapSrt = path.join(workDir, `${stem}.srt`);
+        try {
+          await extractAudioSegment({
+            input,
+            startMs: unit.startMs,
+            endMs: unit.endMs,
+            out: wav,
+            signal,
+          });
+          throwIfAborted(signal);
+          await transcribe({
+            input: wav,
+            output: gapSrt,
+            model,
+            device,
+            computeType,
+            python,
+            modelDir,
+            persistent,
+            language,
+            vadFilter: false,
+            signal,
+          });
+          let rows = [];
+          if (fs.existsSync(gapSrt)) {
+            const text = fs.readFileSync(gapSrt, 'utf8').trim();
+            if (text) {
+              try {
+                rows = parseSrt(text);
+              } catch {
+                rows = [];
+              }
+            }
           }
+          const shifted = rows
+            .map((row) => ({
+              ...row,
+              startMs: row.startMs + unit.startMs,
+              endMs: row.endMs + unit.startMs,
+              text: row.text.trim(),
+            }))
+            .filter((row) => row.text && row.endMs > row.startMs);
+          const uncoveredNow = findUncoveredSpeech(speech, [...cues, ...additions], { toleranceMs });
+          const picked = selectRecoveredCues(shifted, {
+            baseCues: [...cues, ...additions],
+            uncovered: uncoveredNow,
+            window: { startMs: unit.startMs, endMs: unit.endMs },
+          });
+          if (picked.accepted.length) {
+            additions.push(...picked.accepted);
+            gapState.added += picked.accepted.length;
+          }
+        } catch (err) {
+          if (err?.name === 'AbortError' || signal?.aborted) throw err;
+          const message = String(err?.message ?? err);
+          errors.push(message);
+          gapState.error = gapState.error || message;
+        } finally {
+          fs.rmSync(wav, { force: true });
+          fs.rmSync(gapSrt, { force: true });
+          unitsDone++;
+          onProgress?.(unitsDone, Math.max(unitTotal, unitsDone), gapState);
         }
       }
-      const shifted = offsetCues(rows, gap.startMs)
-        .map((cue) => ({ ...cue, text: cue.text.trim() }))
-        .filter((cue) => cue.text && cue.endMs > cue.startMs);
-      additions.push(...shifted);
-      report.added += shifted.length;
-      report.gaps.push({
-        ...gap,
-        filled: shifted.length,
-        status: shifted.length ? 'filled' : 'empty',
-      });
-    } catch (err) {
-      if (err?.name === 'AbortError' || signal?.aborted) throw err;
-      report.gaps.push({ ...gap, filled: 0, status: 'error', error: String(err?.message ?? err) });
-    } finally {
-      fs.rmSync(wav, { force: true });
-      fs.rmSync(gapSrt, { force: true });
-      done++;
-      onProgress?.(done, gaps.length, report.gaps[report.gaps.length - 1]);
     }
   }
 
   if (additions.length) {
-    const merged = mergeCues(cues, additions);
+    const merged = [...cues, ...additions]
+      .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+      .map((cue, index) => ({ ...cue, index: index + 1 }));
     fs.writeFileSync(srtPath, serializeSrt(merged), 'utf8');
     report.totalAfter = merged.length;
+    report.added = additions.length;
+  }
+  if (errors.length) report.errors = errors.slice(0, 5);
+
+  const finalUncovered = findUncoveredSpeech(speech, [...cues, ...additions], { toleranceMs });
+  report.missingAfterMs = sumSpans(finalUncovered);
+  report.coverageAfter = ratio(speechMs - report.missingAfterMs, speechMs);
+  report.residual = groupUncoveredSpeech(finalUncovered, { joinGapMs })
+    .filter((cluster) => cluster.missingMs >= thresholdMs)
+    .map((cluster) => ({
+      startMs: cluster.startMs,
+      endMs: cluster.endMs,
+      durationMs: cluster.durationMs,
+      missingMs: cluster.missingMs,
+    }));
+  for (const gapState of report.gaps) {
+    gapState.missingAfterMs = sumSpans(clipSpans(finalUncovered, gapState));
+    if (gapState.missingAfterMs < thresholdMs) gapState.status = 'filled';
+    else if (gapState.added > 0) gapState.status = 'partial';
+    else gapState.status = gapState.error ? 'error' : 'empty';
   }
   return report;
 }

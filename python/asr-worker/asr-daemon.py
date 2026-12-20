@@ -125,12 +125,17 @@ class Session:
         )
         rows = []
         for seg in segments:
+            text = str(seg.text or "").strip()
+            if not text:
+                continue
             rows.append({
                 "id": len(rows) + 1,
                 "start": round(float(seg.start), 3),
                 "end": round(float(seg.end), 3),
-                "text": seg.text.strip(),
+                "text": text,
             })
+        if not rows:
+            raise RuntimeError("faster-whisper produced no timed segments")
         blocks = []
         for row in rows:
             blocks.append(f"{row['id']}\n{worker.ts(row['start'])} --> {worker.ts(row['end'])}\n{row['text']}")
@@ -147,6 +152,33 @@ class Session:
             "language_probability": round(float(info.language_probability), 4),
             "duration": round(float(info.duration), 3),
             "segments": rows,
+            "load_seconds": loaded.get("load_seconds", 0),
+            "total_seconds": round(time.time() - started, 2),
+        }
+
+    def detect_language(self, req: dict) -> dict:
+        loaded = self.load(req)
+        started = time.time()
+        src = Path(req["input"])
+        if not src.exists():
+            raise FileNotFoundError(f"input not found: {src}")
+        from faster_whisper.audio import decode_audio
+
+        audio = decode_audio(str(src), sampling_rate=16000)
+        language, probability, all_probs = self.model.detect_language(audio=audio)
+        self.last_used = time.time()
+        return {
+            "ok": True,
+            "language": language,
+            "language_probability": round(float(probability), 4),
+            "top_languages": [
+                {"language": code, "probability": round(float(prob), 4)}
+                for code, prob in (all_probs or [])[:3]
+            ],
+            "duration": round(len(audio) / 16000, 3),
+            "model": self.key[0],
+            "device": self.device,
+            "compute_type": self.compute_type,
             "load_seconds": loaded.get("load_seconds", 0),
             "total_seconds": round(time.time() - started, 2),
         }
@@ -180,6 +212,9 @@ def main() -> int:
             elif command == "transcribe":
                 data = session.transcribe(req)
                 respond({"type": "result", "id": request_id, **data})
+            elif command == "detect_language":
+                data = session.detect_language(req)
+                respond({"type": "language", "id": request_id, **data})
             elif command == "unload":
                 data = session.unload()
                 respond({"type": "unloaded", "id": request_id, **data})
@@ -201,4 +236,6 @@ if __name__ == "__main__":
         sys.stdin.reconfigure(encoding="utf-8")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
     raise SystemExit(main())

@@ -8,4 +8,4 @@ if (-not (Test-Path 'node_modules\electron\dist\electron.exe')) {
 if (-not (Test-Path 'dist\index.html')) {
   npm run build
 }
-& '.\node_modules\.bin\electron.cmd' . --no-sandbox
+node scripts\dev-electron.mjs --prod

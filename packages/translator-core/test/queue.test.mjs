@@ -144,6 +144,25 @@ test('refuses to delete a folder outside the jobs root', async () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('removes a job from a new output root while keeping the legacy root', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voxsub-queue-roots-'));
+  const legacyDir = path.join(root, 'legacy-jobs');
+  const currentDir = path.join(root, 'current-output');
+  const jobDir = path.join(currentDir, 'job-folder');
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.mkdirSync(jobDir, { recursive: true });
+  const queue = new JobQueue({
+    jobsDir: legacyDir,
+    allowedRoots: () => [legacyDir, currentDir],
+    runner: async () => ({ pending: true, jobDir }),
+  });
+  const id = queue.add({ name: 'new-root' });
+  await waitFor(() => queue.get(id).state === 'review');
+  assert.equal(queue.remove(id), true);
+  assert.equal(fs.existsSync(jobDir), false);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('exports a reviewed job and marks it done', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voxsub-queue-export-'));
   const jobsDir = path.join(root, 'jobs');
@@ -164,6 +183,39 @@ test('exports a reviewed job and marks it done', async () => {
   await waitFor(() => queue.get(id).state === 'done');
   assert.equal(queue.get(id).progress, 100);
   assert.equal(queue.get(id).result.pending, false);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('retries a failed export and clears the previous error while exporting', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voxsub-queue-export-retry-'));
+  const jobsDir = path.join(root, 'jobs');
+  const jobDir = path.join(jobsDir, 'job-export-retry');
+  fs.mkdirSync(jobDir, { recursive: true });
+  let calls = 0;
+  let releaseSecondExport;
+  const secondExportGate = new Promise((resolve) => { releaseSecondExport = resolve; });
+  const queue = new JobQueue({
+    jobsDir,
+    runner: async () => ({ pending: true, calibratable: true, jobDir }),
+    exporter: async (targetDir) => {
+      calls++;
+      if (calls === 1) throw new Error('old export folder is busy');
+      await secondExportGate;
+      return { jobDir: targetDir, artifacts: [] };
+    },
+  });
+  const id = queue.add({ name: 'retry-export' });
+  await waitFor(() => queue.get(id).state === 'review');
+  await queue.startExport(id);
+  await waitFor(() => queue.get(id).state === 'failed');
+  assert.match(queue.get(id).error, /busy/);
+
+  await queue.startExport(id);
+  assert.equal(queue.get(id).state, 'exporting');
+  assert.equal(queue.get(id).error, null);
+  releaseSecondExport();
+  await waitFor(() => queue.get(id).state === 'done');
+  assert.equal(calls, 2);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -188,4 +240,115 @@ test('cancels a running export and allows deletion', async () => {
   assert.equal(queue.remove(id), true);
   assert.equal(fs.existsSync(jobDir), false);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('retry requeues a failed preparation and removes its partial job folder', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voxsub-queue-retry-prepare-'));
+  const jobsDir = path.join(root, 'jobs');
+  const partialDir = path.join(jobsDir, 'partial');
+  fs.mkdirSync(jobsDir, { recursive: true });
+  let calls = 0;
+  const queue = new JobQueue({
+    jobsDir,
+    runner: async (opts, { onJobDir }) => {
+      calls++;
+      if (calls === 1) {
+        fs.mkdirSync(partialDir, { recursive: true });
+        fs.writeFileSync(path.join(partialDir, 'leftover.txt'), 'partial', 'utf8');
+        onJobDir?.(partialDir);
+        throw new Error('temporary ASR failure');
+      }
+      return { pending: true, calibratable: true, jobId: 'retried' };
+    },
+  });
+  const id = queue.add({ name: 'retry-prepare' });
+  await waitFor(() => queue.get(id).state === 'failed');
+  assert.equal(queue.get(id).jobDir, partialDir);
+  assert.equal(fs.existsSync(partialDir), true);
+  assert.equal(await queue.retry(id), true);
+  await waitFor(() => queue.get(id).state === 'review');
+  assert.equal(calls, 2);
+  assert.equal(queue.get(id).error, null);
+  assert.equal(queue.get(id).errorCode, null);
+  assert.equal(queue.get(id).result.jobId, 'retried');
+  assert.equal(fs.existsSync(partialDir), false);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('retry sends an export-failed review draft back to the exporter', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voxsub-queue-retry-export-'));
+  const jobsDir = path.join(root, 'jobs');
+  const jobDir = path.join(jobsDir, 'job-export-retry-via-api');
+  fs.mkdirSync(jobDir, { recursive: true });
+  let calls = 0;
+  const queue = new JobQueue({
+    jobsDir,
+    runner: async () => ({ pending: true, calibratable: true, jobDir }),
+    exporter: async () => {
+      calls++;
+      if (calls === 1) throw new Error('output is busy');
+      return { jobDir, artifacts: [] };
+    },
+  });
+  const id = queue.add({ name: 'retry-export-via-api' });
+  await waitFor(() => queue.get(id).state === 'review');
+  await queue.startExport(id);
+  await waitFor(() => queue.get(id).state === 'failed');
+  assert.equal(await queue.retry(id), true);
+  await waitFor(() => queue.get(id).state === 'done');
+  assert.equal(calls, 2);
+  assert.equal(queue.get(id).error, null);
+  assert.equal(queue.get(id).errorCode, null);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('retry re-queues a canceled preparation but refuses a same-language config error', async () => {
+  let calls = 0;
+  const queue = new JobQueue({
+    runner: (opts, { signal }) => {
+      calls++;
+      if (calls === 1) {
+        return new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('canceled')), { once: true });
+        });
+      }
+      return Promise.resolve({ pending: true, calibratable: true });
+    },
+  });
+  const id = queue.add({ name: 'cancel-then-retry' });
+  await waitFor(() => queue.get(id).state === 'running');
+  assert.equal(queue.cancel(id), true);
+  await waitFor(() => queue.get(id).state === 'canceled');
+  assert.equal(await queue.retry(id), true);
+  await waitFor(() => queue.get(id).state === 'review');
+  assert.equal(calls, 2);
+
+  const blocked = new JobQueue({
+    runner: async () => {
+      const err = new Error('detected source language matches target language');
+      err.code = 'SAME_LANGUAGE';
+      throw err;
+    },
+  });
+  const blockedId = blocked.add({ name: 'same-language' });
+  await waitFor(() => blocked.get(blockedId).state === 'failed');
+  assert.equal(blocked.get(blockedId).errorCode, 'SAME_LANGUAGE');
+  assert.equal(await blocked.retry(blockedId), false);
+});
+
+test('loads a legacy same-language failure as a non-retryable config error', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voxsub-queue-legacy-same-lang-'));
+  const persistPath = path.join(dir, 'queue.json');
+  fs.writeFileSync(persistPath, JSON.stringify({
+    version: 1,
+    jobs: [{
+      id: 'legacy', options: { sourceLang: 'auto', targetLang: 'th' },
+      state: 'failed', progress: 35, stage: 'failed', jobDir: null, result: null,
+      error: 'source and target must differ', createdAt: '2026-12-18T09:39:21.203Z',
+    }],
+  }), 'utf8');
+  const queue = new JobQueue({ persistPath, runner: async () => ({}) });
+  assert.equal(queue.get('legacy').errorCode, 'SAME_LANGUAGE');
+  assert.equal(await queue.retry('legacy'), false);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

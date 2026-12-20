@@ -8,6 +8,8 @@ import React, {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import EditorTimeline from './EditorTimeline';
+import AiChatReview from './AiChatReview';
+import GlossaryUnify from './GlossaryUnify';
 import { formatClock, parseClock } from '../time';
 
 function basename(filePath) {
@@ -94,6 +96,7 @@ const EditorRow = React.memo(function EditorRow({
 
   const empty = !String(cue.targetText ?? '').trim();
   const flags = Array.isArray(cue.flags) ? cue.flags : [];
+  const canSplit = cue.endMs - cue.startMs >= 2;
   const classes = [
     'ed-row',
     selected ? 'selected' : '',
@@ -106,8 +109,7 @@ const EditorRow = React.memo(function EditorRow({
 
   const rowDown = (event) => {
     const tag = event.target?.tagName;
-    const seek = tag !== 'TEXTAREA' && tag !== 'INPUT' && tag !== 'BUTTON';
-    onSelect(cue.id, { seek });
+    onSelect(cue.id, { seek: tag !== 'BUTTON', fromList: true });
   };
 
   return (
@@ -116,7 +118,7 @@ const EditorRow = React.memo(function EditorRow({
         className="ed-index mono"
         type="button"
         title={t('editor.seek')}
-        onClick={() => onSelect(cue.id, { seek: true })}
+        onClick={() => onSelect(cue.id, { seek: true, fromList: true })}
       >
         {index + 1}
       </button>
@@ -128,14 +130,14 @@ const EditorRow = React.memo(function EditorRow({
         className="ed-src"
         value={cue.sourceText}
         onChange={(event) => onUpdate(cue.id, { sourceText: event.target.value })}
-        onFocus={() => onSelect(cue.id, { seek: false })}
+        onFocus={() => onSelect(cue.id, { seek: false, fromList: true })}
         placeholder={t('editor.sourcePlaceholder')}
       />
       <AutoTextarea
         className="ed-dst"
         value={cue.targetText}
         onChange={(event) => onUpdate(cue.id, { targetText: event.target.value })}
-        onFocus={() => onSelect(cue.id, { seek: false })}
+        onFocus={() => onSelect(cue.id, { seek: false, fromList: true })}
         placeholder={t('editor.targetPlaceholder')}
         inputRef={dstRef}
       />
@@ -143,7 +145,8 @@ const EditorRow = React.memo(function EditorRow({
         <button type="button" title={t('editor.insert')} onClick={(event) => { event.stopPropagation(); onInsert(cue.id); }}>＋</button>
         <button
           type="button"
-          title={t('editor.split')}
+          title={canSplit ? t('editor.split') : t('editor.splitTooShort')}
+          disabled={!canSplit}
           onClick={(event) => {
             event.stopPropagation();
             onSplit(cue.id, dstRef.current?.selectionStart);
@@ -186,7 +189,7 @@ const EditorRow = React.memo(function EditorRow({
   );
 });
 
-export default function SubtitleEditor({ jobId, onClose, onExported }) {
+export default function SubtitleEditor({ jobId, onClose, onExported, registerFlush }) {
   const { t } = useTranslation();
   const [doc, setDoc] = useState(null);
   const [cues, setCues] = useState([]);
@@ -196,27 +199,43 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
   const [saving, setSaving] = useState('idle');
   const [dirty, setDirty] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
+  const [timelineRevealTick, setTimelineRevealTick] = useState(0);
+  const [listRevealTick, setListRevealTick] = useState(0);
   const [filter, setFilter] = useState('all');
   const [follow, setFollow] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const [durationMs, setDurationMs] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [confirm, setConfirm] = useState(null);
+  const [review, setReview] = useState({ exists: false });
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [notice, setNotice] = useState('');
   const videoRef = useRef(null);
   const listRef = useRef(null);
   const cuesRef = useRef([]);
   const versionRef = useRef(0);
+  const saveChainRef = useRef(Promise.resolve(true));
+  const initialSeekRef = useRef(true);
 
   useEffect(() => {
     let cancelled = false;
+    initialSeekRef.current = true;
+    setCurrentMs(0);
     setLoading(true);
     setError('');
     setVideoError(false);
+    setReview({ exists: false });
+    setReviewOpen(false);
+    setGlossaryOpen(false);
+    setNotice('');
     window.voxsub.getTranslation(jobId)
       .then((data) => {
         if (cancelled) return;
         setDoc(data);
         setCues(data.cues ?? []);
+        setReview(data.review ?? { exists: false });
         setDurationMs(data.durationMs || 0);
         setSelectedId(data.cues?.[0]?.id ?? null);
       })
@@ -250,21 +269,34 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
     bump();
   }, [bump]);
 
-  const saveNow = useCallback(async () => {
-    const version = versionRef.current;
+  const saveNow = useCallback(() => {
     setSaving('saving');
-    try {
-      await window.voxsub.saveTranslation(jobId, cuesRef.current);
-      if (version === versionRef.current) {
-        setDirty(false);
-        setSaving('saved');
+    const run = async () => {
+      try {
+        while (true) {
+          const version = versionRef.current;
+          const snapshot = cuesRef.current;
+          await window.voxsub.saveTranslation(jobId, snapshot);
+          if (version === versionRef.current) {
+            setDirty(false);
+            setSaving('saved');
+            setError('');
+            return true;
+          }
+          // Newer edits arrived while the request was in flight; persist them
+          // before reporting that the draft is fully saved.
+        }
+      } catch (err) {
+        setSaving('idle');
+        setError(String(err?.message || err));
+        return false;
       }
-      return true;
-    } catch (err) {
-      setSaving('idle');
-      setError(String(err?.message || err));
-      return false;
-    }
+    };
+    // Saves share one chain so an older request can never finish last and
+    // overwrite a newer snapshot, or report success while a newer edit is pending.
+    const pending = saveChainRef.current.then(run, run);
+    saveChainRef.current = pending;
+    return pending;
   }, [jobId]);
 
   useEffect(() => {
@@ -272,6 +304,12 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
     const timer = setTimeout(() => { void saveNow(); }, 1200);
     return () => clearTimeout(timer);
   }, [dirty, cues, saveNow]);
+
+  useEffect(() => {
+    if (!registerFlush) return undefined;
+    registerFlush(async () => (dirty ? saveNow() : true));
+    return () => registerFlush(null);
+  }, [dirty, registerFlush, saveNow]);
 
   const handleClose = useCallback(async () => {
     if (dirty) {
@@ -281,34 +319,41 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
     onClose();
   }, [dirty, saveNow, onClose]);
 
-  const seek = useCallback((ms) => {
+  const seek = useCallback((ms, { pause = false } = {}) => {
     const value = Math.max(0, Math.round(Number(ms) || 0));
+    initialSeekRef.current = false;
     setCurrentMs(value);
     const video = videoRef.current;
     if (video) {
+      if (pause) video.pause();
       try { video.currentTime = value / 1000; } catch { /* ignore */ }
     }
   }, []);
 
   const selectCue = useCallback((id, opts = {}) => {
     setSelectedId(id);
+    if (opts.fromList) setTimelineRevealTick((value) => value + 1);
+    if (opts.revealList) setListRevealTick((value) => value + 1);
     if (opts.seek) {
       const cue = cuesRef.current.find((item) => item.id === id);
-      if (cue) seek(cue.startMs);
+      if (cue) seek(cue.startMs, { pause: true });
     }
   }, [seek]);
 
   const splitCue = useCallback((id, cursor) => {
+    const snapshot = cuesRef.current.find((cue) => cue.id === id);
+    if (!snapshot || snapshot.endMs - snapshot.startMs < 2) return;
     setCues((prev) => {
       const index = prev.findIndex((cue) => cue.id === id);
       if (index < 0) return prev;
       const cue = prev[index];
-      const duration = Math.max(200, cue.endMs - cue.startMs);
+      const duration = cue.endMs - cue.startMs;
+      if (duration < 2) return prev;
       const targetText = String(cue.targetText ?? '');
       const ratio = Number.isFinite(cursor) && targetText.length > 1
         ? Math.min(0.95, Math.max(0.05, cursor / targetText.length))
         : 0.5;
-      const mid = Math.max(cue.startMs + 100, Math.round(cue.startMs + duration * ratio));
+      const mid = Math.min(cue.endMs - 1, Math.max(cue.startMs + 1, Math.round(cue.startMs + duration * ratio)));
       const targetCut = Math.max(0, Math.min(targetText.length, Math.round(targetText.length * ratio)));
       const sourceCut = Math.max(0, Math.min(cue.sourceText.length, Math.round(cue.sourceText.length * ratio)));
       const left = {
@@ -399,6 +444,12 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
     if (el) el.scrollIntoView({ block: 'nearest' });
   }, [follow, activeCue?.id]);
 
+  useEffect(() => {
+    if (!selectedId) return;
+    const el = listRef.current?.querySelector(`[data-cue-id="${selectedId}"]`);
+    if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [selectedId, listRevealTick]);
+
   const stats = useMemo(() => ({
     total: cues.length,
     empty: cues.filter((cue) => !String(cue.targetText ?? '').trim()).length,
@@ -447,7 +498,47 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
     void doExport(false);
   };
 
+  const handleReviewChanged = useCallback((nextReview) => {
+    setReview(nextReview);
+  }, []);
+
+  const handleReviewApplied = useCallback((nextCues, nextReview, appliedCount) => {
+    cuesRef.current = nextCues;
+    versionRef.current += 1;
+    setCues(nextCues);
+    setReview(nextReview);
+    setDirty(false);
+    setSaving('saved');
+    setReviewOpen(false);
+    setNotice(t('aiReview.appliedNotice', { count: appliedCount }));
+  }, [t]);
+
+  const applyGlossaryChanges = useCallback((changes) => {
+    const byId = new Map(changes.map((change) => [change.id, change.targetText]));
+    setCues((prev) => prev.map((cue) => (
+      byId.has(cue.id) ? { ...cue, targetText: byId.get(cue.id), edited: true } : cue
+    )));
+    setReview((prev) => (prev.exists ? { ...prev, stale: true } : prev));
+    bump();
+  }, [bump]);
+
+  const saveGlossary = useCallback(async (entries) => {
+    const result = await window.voxsub.saveGlossary(jobId, entries);
+    if (!result?.ok) throw new Error(result?.error?.message || 'save glossary failed');
+    const next = Array.isArray(result.glossary) ? result.glossary : entries;
+    setDoc((prev) => (prev ? { ...prev, glossary: next } : prev));
+    setReview((prev) => (prev.exists ? { ...prev, stale: true } : prev));
+    return next;
+  }, [jobId]);
+
+  const closeReview = useCallback(() => setReviewOpen(false), []);
+  const openReviewFromGlossary = useCallback(() => {
+    setGlossaryOpen(false);
+    setReviewOpen(true);
+  }, []);
+
   useEffect(() => {
+    if (reviewOpen || glossaryOpen) return undefined;
     const onKey = (event) => {
       if (event.key !== 'Escape') return;
       if (confirm) {
@@ -460,7 +551,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [confirm, handleClose]);
+  }, [confirm, handleClose, glossaryOpen, reviewOpen]);
 
   const saveLabel = saving === 'saving'
     ? t('editor.saving')
@@ -500,6 +591,22 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
               target: t(`lang.${doc?.targetLang || 'zh'}`),
             })}</span>
             <button
+              className="btn small ghost ed-glossary"
+              type="button"
+              onClick={() => setGlossaryOpen(true)}
+              disabled={exporting || loading || !cues.length}
+            >
+              {t('glossary.open')}
+            </button>
+            <button
+              className="btn small accent ed-review"
+              type="button"
+              onClick={() => setReviewOpen(true)}
+              disabled={exporting || loading || !cues.length}
+            >
+              {t('aiReview.open')}
+            </button>
+            <button
               className="btn generate"
               type="button"
               onClick={requestExport}
@@ -514,6 +621,12 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
           <div className="ed-error">
             <span>{error}</span>
             <button className="icon-btn" type="button" onClick={() => setError('')}>×</button>
+          </div>
+        )}
+        {notice && (
+          <div className="ed-notice" role="status">
+            <span>{notice}</span>
+            <button className="icon-btn" type="button" aria-label={t('aiReview.cancel')} onClick={() => setNotice('')}>×</button>
           </div>
         )}
 
@@ -581,11 +694,23 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
                   controls
                   preload="metadata"
                   onTimeUpdate={(event) => setCurrentMs(Math.round(event.currentTarget.currentTime * 1000))}
+                  onPlay={(event) => {
+                    setPlaying(true);
+                    setCurrentMs(Math.round(event.currentTarget.currentTime * 1000));
+                  }}
+                  onPause={() => setPlaying(false)}
+                  onEnded={() => setPlaying(false)}
                   onLoadedMetadata={(event) => {
                     const video = event.currentTarget;
                     const value = Number(video.duration);
                     if (Number.isFinite(value) && value > 0) setDurationMs(Math.round(value * 1000));
                     if (!video.videoWidth) setVideoError(true);
+                    if (initialSeekRef.current) {
+                      initialSeekRef.current = false;
+                      video.pause();
+                      try { video.currentTime = 0; } catch { /* ignore */ }
+                      setCurrentMs(0);
+                    }
                   }}
                   onError={() => setVideoError(true)}
                 />
@@ -613,14 +738,40 @@ export default function SubtitleEditor({ jobId, onClose, onExported }) {
         <EditorTimeline
           cues={cues}
           durationMs={durationMs}
+          videoFile={doc?.previewFile || ''}
+          videoName={basename(doc?.input || doc?.previewFile || '')}
           selectedId={selectedId}
           activeId={activeCue?.id ?? null}
           currentMs={currentMs}
+          playing={playing}
+          revealTick={timelineRevealTick}
           onChangeTime={updateCue}
           onSelect={selectCue}
           onSeek={seek}
         />
       </div>
+
+      {reviewOpen && (
+        <AiChatReview
+          jobId={jobId}
+          review={review}
+          beforeImport={saveNow}
+          onReviewChanged={handleReviewChanged}
+          onApplied={handleReviewApplied}
+          onClose={closeReview}
+        />
+      )}
+
+      {glossaryOpen && (
+        <GlossaryUnify
+          cues={cues}
+          glossary={Array.isArray(doc?.glossary) ? doc.glossary : []}
+          onApply={applyGlossaryChanges}
+          onSaveGlossary={saveGlossary}
+          onOpenAiChat={openReviewFromGlossary}
+          onClose={() => setGlossaryOpen(false)}
+        />
+      )}
 
       {confirm && (
         <div className="editor-confirm-overlay" onClick={() => setConfirm(null)}>

@@ -1,11 +1,12 @@
 /**
  * Duration presets for the desktop composer.
  *
- * The trade-off is deliberate:
- * - short clips may spend time on quality (review all, hard subtitles)
- * - long clips spend time on throughput (no review, soft subtitles)
- * ASR prefers the best model that is already downloaded; falling back to small
- * keeps a preset one click even before medium/large-v3 is on disk.
+ * P0 quality-first defaults: duration must not silently disable review or
+ * downgrade ASR. Every preset applies the same quality settings; the user can
+ * still change individual controls explicitly (e.g. soft subtitles or off).
+ * Review uses the quality sampling policy (flagged + high-risk + 15% random).
+ * ASR prefers the best model that is already downloaded; falling back keeps a
+ * preset usable before large-v3 is on disk.
  */
 export const DURATION_PRESETS = [
   { key: 'under1', maxSeconds: 60 },
@@ -23,38 +24,16 @@ const BASE = {
   bilingual: false,
 };
 
-const PRESET_CONFIG = {
-  under1: {
-    review: 'all',
-    reviewModel: 'auto',
-    burn: 'hard',
-    asrPreference: ['large-v3', 'medium', 'small'],
-  },
-  '1to5': {
-    review: 'flagged',
-    reviewModel: 'qwen3.5-4b',
-    burn: 'hard',
-    asrPreference: ['medium', 'small'],
-  },
-  '5to10': {
-    review: 'flagged',
-    reviewModel: 'qwen3.5-4b',
-    burn: 'hard',
-    asrPreference: ['medium', 'small'],
-  },
-  '10to30': {
-    review: 'off',
-    reviewModel: 'off',
-    burn: 'soft',
-    asrPreference: ['small'],
-  },
-  over30: {
-    review: 'off',
-    reviewModel: 'off',
-    burn: 'soft',
-    asrPreference: ['small'],
-  },
+const QUALITY_PRESET = {
+  review: 'flagged',
+  reviewModel: 'auto',
+  burn: 'hard',
+  asrPreference: ['large-v3', 'medium', 'small'],
 };
+
+const PRESET_CONFIG = Object.fromEntries(
+  DURATION_PRESETS.map((preset) => [preset.key, QUALITY_PRESET]),
+);
 
 function downloadedAsr(asrModels, id) {
   return asrModels.some((item) => item.id === id && item.downloaded);

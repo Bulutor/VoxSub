@@ -1,12 +1,14 @@
 /**
  * Static configuration for the translation core.
  *
- * The model choices come from the 2026-11-07 blind test:
- * - Qwen3.5:4b is the draft model (fast, stable JSON, best reverse directions).
- * - HY-MT1.5:7B is the review model for zh->th and zh->ja only.
+ * 2026-12-18 quality baseline (P0):
+ * - Qwen3.5:4b stays the fast batch draft model.
+ * - When review is enabled, HY-MT1.5:7B is resolved for every supported
+ *   direction. The earlier 2026-11-07 blind test had only a few cues for most
+ *   directions, so its partial map is no longer a reason to silently skip QA.
+ * - Quality mode defaults to the best installed Whisper model (large-v3).
  *
- * The desktop UI may override the draft and review model per job. Profiles are
- * ordered by engineering stability, not by how many models happen to be installed.
+ * The desktop UI may still override the draft and review model per job.
  */
 
 export const LANGS = {
@@ -20,19 +22,16 @@ export const LANGS = {
 export const SUPPORTED_LANGS = Object.keys(LANGS);
 
 /**
- * Directions where the specialized model is worth a per-cue review pass.
- * Human Chinese ratings favored HY-MT for th/ja/en -> zh as well.
- * zh->ko stays on Qwen: its automatic score was slightly better and the
- * target-Korean sample is too small for a human decision.
+ * Every supported direction resolves to the dedicated translation model for
+ * `auto`. The desktop UI reads this map to show which reviewer a pair will use.
+ * `auto` source language resolves to null until ASR has identified the source.
  */
-export const REVIEW_BY_PAIR = {
-  'zh-th': 'hy-mt-7b',
-  'zh-ja': 'hy-mt-7b',
-  'th-zh': 'hy-mt-7b',
-  'ja-zh': 'hy-mt-7b',
-  'ko-zh': 'hy-mt-7b',
-  'en-zh': 'hy-mt-7b',
-};
+const HY_REVIEW_MODEL = 'hy-mt-7b';
+export const REVIEW_BY_PAIR = Object.fromEntries(
+  SUPPORTED_LANGS.flatMap((source) => SUPPORTED_LANGS
+    .filter((target) => target !== source)
+    .map((target) => [`${source}-${target}`, HY_REVIEW_MODEL])),
+);
 
 /**
  * Every profile is a complete, runnable description. Adding a model here is
@@ -89,6 +88,7 @@ export const DEFAULT_DRAFT_MODEL = 'qwen3.5-4b';
 export const DEFAULT_REVIEW_MODEL = 'auto';
 export const REVIEW_MODEL_AUTO = 'auto';
 export const REVIEW_MODEL_OFF = 'off';
+export const DEFAULT_ASR_MODEL = 'large-v3';
 export const DEFAULT_KEEP_ALIVE = '2h';
 export const KEEP_ALIVE_CHOICES = ['2h', '4h', '8h', 'forever'];
 
@@ -160,6 +160,7 @@ export function pairKey(sourceLang, targetLang) {
 }
 
 export function reviewModelForPair(sourceLang, targetLang) {
+  if (!sourceLang || sourceLang === 'auto' || !targetLang || sourceLang === targetLang) return null;
   return REVIEW_BY_PAIR[pairKey(sourceLang, targetLang)] ?? null;
 }
 

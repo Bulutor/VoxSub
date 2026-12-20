@@ -4,7 +4,7 @@ node_modules/
 apps/desktop/resources/
 apps/desktop/release/
 apps/desktop/dist/
-build/
+/build/
 dist/
 
 # Downloaded models and model caches
@@ -18,11 +18,13 @@ torchinductor_*/
 jobs/
 logs/
 .voxsub-data/
+.verify-data/
 .electron-session-data/
 .electron-user-data/
-.tmp-inspect/
+.tmp-*/
 *.log
 pip-*/
+settings.json
 
 # Test, build and Python bytecode artifacts
 packages/translator-core/test/out/
@@ -38,3 +40,13 @@ blindtest/*
 
 # Saved external reference page
 research/
+
+# Local-only verification screenshots and benchmark outputs
+docs/verification/
+docs/benchmarks/
+
+# Local secrets and environment overrides
+.env
+.env.*
+*.pem
+*.key

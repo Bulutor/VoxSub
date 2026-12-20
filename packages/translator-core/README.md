@@ -5,9 +5,10 @@ VoxSub 的本地处理内核：
 ```text
 SRT/视频
 → 内嵌字幕提取 或 faster-whisper ASR
-→ Qwen3.5:4b 初翻
-→ 校验（空译回退源文并标记，避免空字幕）
-→ 除中→韩外，HY-MT 抽检重译
+→ Qwen3.5:4b 初翻（或所选纯文本模型）
+→ 确定性校验（数字/术语/受保护 token/重复/脚本等）
+→ 质量抽检：规则标记 + 高风险句 + 分层随机样本 → HY-MT 候选
+→ 候选再审校：只在减少标记且不新增问题时替换初稿；分歧记 review_conflict
 → 断行/CPS/最小时长
 → 写入 work/translation.json（待校准）
 → 人工校准（桌面端双列 + 时间轴）
@@ -23,24 +24,27 @@ SRT/视频
 | id | Ollama tag | 模式 | 用途 |
 |---|---|---|---|
 | `qwen3.5-4b` | `qwen3.5:4b` | 批量 JSON | 初翻默认 |
-| `hy-mt-7b` | `demonbyron/HY-MT1.5-7B:Q4_K_M` | 单条纯文本 | 抽检质量档 |
+| `hy-mt-7b` | `demonbyron/HY-MT1.5-7B:Q4_K_M` | 单条纯文本 | 复核质量档（auto 对所有支持方向） |
 | `translategemma-4b` | `translategemma:4b` | 单条纯文本 | 可选英→中 |
 | `gemma3-4b` | `gemma3:4b` | 批量 JSON | 兜底 |
 
-`translateCues({ draftModel, reviewModel, keepAlive })`：
+`translateCues({ draftModel, reviewModel, reviewMode, keepAlive, reviewSampleRate, reviewSampleSeed, reviewStratumMs })`：
 - `draftModel` 可以是 id 或完整 Ollama tag；
-- `reviewModel=auto` 走盲测路由；`off` 关闭；其他值作为显式抽检模型；
+- `draftModel` 的 `mode=plain-per-cue` 时按单条纯文本 `/api/generate`（HY-MT、TranslateGemma），否则走批量 JSON `/api/chat`；
+- `reviewModel=auto` 对所有受支持语言对先解析为 HY-MT；`off` 关闭；其他值作为显式复核模型；识别出源语言之前（`sourceLang=auto`）不预热复核模型；
+- `reviewMode=flagged` 是质量抽检：有校验标记或高风险信号的条目 100% 送复核，其余按开始时间每 5 分钟分层、可复现随机抽检 15%（`reviewSampleRate`，默认 0.15；`reviewSampleSeed`/`reviewStratumMs` 可覆盖）；`all` 送所有条目；`off` 关闭；
+- 复核候选重新执行同样的校验：必须无硬失败、无新增 flag、且比初稿少 flag 才会替换初稿；无校验命中但候选与初稿相似度低于 0.6 时保留初稿并加 `review_conflict`；结果、原因、相似度、候选文本写入每条 cue 的 `review` 字段，`summary.reviewPolicy` 记录覆盖数和抽样种子；
 - `keepAlive` 默认 `2h`，桌面端可切 4h/8h/永久；
 - 未知 tag 会得到安全的 `chat-json` 兜底 profile，不会直接崩。
 
-`runJob({ asrPersistent: true })` 会复用常驻 ASR 进程；模型默认保留 10 分钟，`releaseAsrSession()` 可手动卸载，`disposeAsrSession()` 在进程退出时调用。抽检是 HY-MT 或估算显存超过 6.8 GB 时，任务会在预热翻译模型前自动释放 ASR。
+`runJob({ asrPersistent: true })` 会复用常驻 ASR 进程；模型默认保留 10 分钟，`releaseAsrSession()` 可手动卸载，`disposeAsrSession()` 在进程退出时调用。每次 ASR 前会先卸载驻留的 Ollama 翻译模型（否则上一条任务的 HY-MT 2h 保活会占住显存，导致下一条 large-v3 加载 OOM，已在 24 条试点中复现并修复）。抽检是 HY-MT 或估算显存超过 6.8 GB 时，任务会在预热翻译模型前自动释放 ASR。常驻 worker 的 ready/请求超时会丢弃并终止旧进程、下一请求自动重启；取消会立即拒绝本次请求并杀掉进程树，Qwen 临时目录由 Node 在子进程关闭后清理。
 
 ## 依赖
 
 - Node.js >= 20
 - 本地 Ollama，默认 `http://127.0.0.1:11434`
 - `qwen3.5:4b`（初翻）
-- `demonbyron/HY-MT1.5-7B:Q4_K_M`（除中→韩外抽检）
+- `demonbyron/HY-MT1.5-7B:Q4_K_M`（auto 复核）
 - 视频无字幕时需要 faster-whisper 虚拟环境，见 `python/asr-worker/README.md`
 
 
@@ -104,9 +108,9 @@ const result = await exportJob(prepared.jobDir, { allowEmpty: false });
 ## 流程
 
 1. `ffmpeg.mjs` 探测媒体；有文本字幕轨则抽取，否则走 ASR。
-2. `asr.mjs` 调 Python `faster-whisper`。默认每个任务启动一次性进程；`persistent:true` 时复用常驻 daemon（模型保留 10 分钟，可手动 `unload`），GPU 模式会在 worker 里加载便携 Python 内的 CUDA 12 `cublas`/`cudnn`。
+2. `asr.mjs` 调 Python `faster-whisper`。默认每个任务启动一次性进程；`persistent:true` 时复用常驻 daemon（模型保留 10 分钟，可手动 `unload`），GPU 模式会在 worker 里加载便携 Python 内的 CUDA 12 `cublas`/`cudnn`；worker 的 stdout/stderr 按 UTF-8 流式解码，空文本片段不入 SRT。
 3. `cue-clean.mjs` 裁剪相邻 ASR 条的重复前缀（严格字符串前缀，避免同一句翻译两次）。
-4. `job.mjs` 先按需释放 ASR 显存，再预热初翻/抽检模型（`num_ctx` 与真实请求一致，避免二次加载），然后调 `pipeline.mjs`：按任务选择的模型分批、JSON Schema、缺条修复/单条回退；空译先重试，仍空则回退源文并打 `source_fallback`；抽检可按语言对自动路由。
+4. `job.mjs` 先按需释放 ASR 显存，再预热初翻/复核模型（`num_ctx` 与真实请求一致，避免二次加载），然后调 `pipeline.mjs`：按任务选择的模型分批、JSON Schema、缺条修复/单条回退；空译先重试，仍空则回退源文并打 `source_fallback`；`flagged` 质量抽检按标记、高风险、分层随机采样选条，复核只采纳能减少问题且不新增问题的候选。质量默认 ASR 为 `large-v3`。
 5. `layout.mjs`：按语言断行、两行平衡、CPS、最小时长/时长上限；不静默丢字。
 6. `translation-store.mjs` 写 `translation.json` / `translation.machine.json`；桌面端校准后，`exportJob` 以 `translation.json` 为唯一来源重建四产物、可选双语、配置和 manifest；01 是软字幕（带 `subtitleFile` 供桌面端叠加预览），02 硬/软可选。
 7. `ffmpeg.mjs`：实际试编码后选择 NVENC/QSV/AMF，失败回退 libx264（`veryfast`）；`styles.mjs` 提供横屏/竖屏/电影样式。HEVC 等 Chromium 不可播的输入会额外生成 `work/preview.mp4`（H.264/720p）供校准页预览。
@@ -131,4 +135,18 @@ const result = await exportJob(prepared.jobDir, { allowEmpty: false });
 node --test
 ```
 
-当前 49 个测试：SRT/时间戳、5 语种识别、标签、布局、FFmpeg 探测/软封装/硬烧录/编码器/abort、队列持久化/取消/待校准/导出/删除目录、样式、翻译校验、模型 profile、校准稿存储与差异、ASR 重叠裁剪、空译重试与回退（本地假 Ollama）。
+当前 93 个测试：SRT/时间戳、5 语种识别、标签、布局、FFmpeg 探测/软封装/硬烧录/编码器/abort、队列持久化/取消/待校准/导出/删除目录、样式、翻译校验、模型 profile、校准稿存储与差异、ASR 重叠裁剪、空译重试与回退（本地假 Ollama），以及 ASR 常驻会话的 ready 超时恢复、请求超时/取消后的进程树回收、UTF-8 分块解码和 Qwen 临时目录清理（假 worker）；新增 8 方向复核路由、候选裁决/拒绝/冲突、分层抽样、确定性校验、HY-MT 初翻协议、预设、复核审计持久化、跨文字长度阈值与同 code 不同 detail 的 flag 比较测试。
+
+## 2026-12-18 P0 24 条试点结论摘要
+
+最终 24/24 有效（原 ko→zh 中档候选无语音，按批准替换为 5nxCR08McOo 并补跑成功），见 `docs/benchmarks/20261218-p0-pilot/report.md`。核心发现：复核覆盖 1972/5539 条（35.6%），但 accepted 仅 73 条、needs_human 1335 条（67.7%）；10 条 needs_human AI 抽查中 8 条只是正常同义改写。P1 首先做“语义裁判/冲突降噪”，而不是继续加抽检。泰语 `large-v3` ASR 为 27.1 分钟 / 28.4 分钟视频，是下一项要单独对照的瓶颈；上下文窗口等 P1 项尚未测。
+
+P1 语义裁判（2026-12-18 晚）：对初稿与候选都无校验标记、仅因相似度 <0.6 成为 `needs_human` 的 1314 条冲突，用 Qwen3.5 4B 批量 JSON 裁判回放得到 candidate_ok 1156（88.0%）、candidate_bad 113（8.6%）、uncertain 45（3.4%），335 次调用约 23.2 分钟；若应用则 needs_human 1335→179、review_conflict 1335→179。这个回放没有写回原 `translation.json`，也不是人工金标。实现为 `translateCues` 的 `judgeConflicts`（默认开启，可传 false 关闭）；`review.judge` 与 `prepared.reviewPolicy.judge` 保存审计，`job.mjs` 增加 judge 阶段进度与配置 md 行。最终 Node 测试 93/93。5 条子集真实重跑（4 新 + Vgj 烟雾）：裁判 evaluated 117（ok 101、bad 14、uncertain 2）、0 错误；needs_human 121→24、no_change 51→150；4 条新重跑墙钟 13.70→18.68 分钟（+36.3%）；因随机性不是严格配对 A/B。
+
+高风险原因观测（2026-12-19）：每个 cue 保留 `riskReasons`、`review.riskReasons`，`reviewPolicy.riskReasonCounts` / `riskCombinationCounts` 写入 prepared；配置 md 展示原因分布。回算 24 条：1300 条命中高风险（23.5%），有处理信号 180 条（13.8%，代理口径）：number_or_unit 328→88（26.8%）、entity_or_code 97→15（15.5%）、negation 931→100（10.7%）、glossary 0；negation-only 898 条仅 88 条有信号（9.8%）。
+
+只是观测，覆盖规则未改；详见 report 第 9 节与 `p1-risk-observability.json`。what-if 缩窄回放：negation-only 使送检 −758（−38.4%）但丢掉 72 条裁判后 needs_human（占高风险 needs_human 118 的 61.0%）；entity-only −58（−2.9%）、0 信号损失；按源语言拆：仅中文源 negation-only 送检 −445（−22.6%）、丢 21 条裁判后 needs_human（占高风险 118 的 17.8%）；非中文源 −313、丢 51 条。质量优先下未采用任何缩窄，默认未改；详见 report 第 10 节。
+
+泰语 ASR 对照（2026-12-19）：large-v3 1623.5s / 伪参考 CER 16.2%；medium 905.5s 但短视频只覆盖 79.1%、CER 39.9%，不可用；Qwen3-ASR 1657.7s、CER 17.7%，没有速度/质量优势；继续保留 large-v3 默认。
+
+独立耗时拆分与上下文 A/B（2026-12-19）：`translationBreakdown` 记录初稿/复核/裁判累计与预热；`contextWindow`（chat 默认0，HY plain旧默认2）与 `hyPromptStyle:'official'` 为可选。8条 short 四臂 A/B（Qwen+HY 完整路径，同ASR同seed一次）：baseline needs20、context2 needs14、official needs26、both needs28；context2 略好但不显著，official 更差，均未改默认。独立 Gemma3 双裁判复判258条与 Qwen 的二元一致约64%（分层加权约78%，kappa低），只能把语义裁判视为启发式，不能当金标。测试93/93。完整24条含裁判端到端重跑（2026-12-19）：needs_human 1335→183（−86.3%）、墙钟110.0→141.4分钟（+28.6%）、裁判1284条（1128 ok/113 bad/43 uncertain）、0错误。批量阶段调度经评估不实施。

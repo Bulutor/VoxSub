@@ -1,0 +1,79 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const LOCALES = ['zh', 'en', 'th'];
+
+function readLocale(locale) {
+  return fs.readFileSync(
+    new URL(`../../../apps/desktop/src/renderer/locales/${locale}.json`, import.meta.url),
+    'utf8',
+  );
+}
+
+function topLevelNames(raw) {
+  return [...raw.matchAll(/^  "([^"]+)":/gm)].map((match) => match[1]);
+}
+
+function leafPaths(value, prefix = '') {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [prefix];
+  return Object.keys(value)
+    .flatMap((key) => leafPaths(value[key], prefix ? `${prefix}.${key}` : key))
+    .sort();
+}
+
+test('locale files have no duplicate top-level keys and keep the original review labels', () => {
+  for (const locale of LOCALES) {
+    const raw = readLocale(locale);
+    const names = topLevelNames(raw);
+    const duplicates = names.filter((name, index) => names.indexOf(name) !== index);
+    assert.deepEqual(duplicates, [], `${locale}: duplicate top-level keys`);
+
+    const json = JSON.parse(raw);
+    assert.deepEqual(Object.keys(json.review).sort(), ['all', 'flagged', 'off']);
+    for (const value of Object.values(json.review)) {
+      assert.equal(typeof value, 'string');
+      assert.ok(value.trim().length > 0);
+      assert.ok(!value.includes('review.'), `${locale}: review mode shows a raw key`);
+    }
+    assert.ok(json.aiReview.open.includes('AI chat'));
+    assert.equal(typeof json.aiReview.errors.source, 'string');
+  }
+});
+
+test('the review-mode and AI chat review namespaces have matching keys in all three locales', () => {
+  const shapes = LOCALES.map((locale) => {
+    const json = JSON.parse(readLocale(locale));
+    return {
+      review: leafPaths(json.review),
+      aiReview: leafPaths(json.aiReview),
+      glossary: leafPaths(json.glossary),
+    };
+  });
+  for (const shape of shapes.slice(1)) assert.deepEqual(shape, shapes[0]);
+});
+
+test('recommended dropdown options carry the localized recommendation marker', () => {
+  const markers = {
+    zh: /（[^）]*推荐[^）]*）/,
+    en: /\([^)]*recommended[^)]*\)/i,
+    th: /\([^)]*แนะนำ[^)]*\)/,
+  };
+  const recommended = {
+    review: ['flagged'],
+    burn: ['hard'],
+    encoder: ['auto'],
+    style: ['landscape'],
+    device: ['auto'],
+  };
+  for (const locale of LOCALES) {
+    const json = JSON.parse(readLocale(locale));
+    assert.ok(markers[locale].test(json.model.recommendedTag), `${locale}: ASR recommended label`);
+    for (const [group, picks] of Object.entries(recommended)) {
+      for (const [key, label] of Object.entries(json[group])) {
+        const marked = markers[locale].test(label);
+        assert.equal(marked, picks.includes(key), `${locale}: ${group}.${key} = ${label}`);
+      }
+    }
+  }
+});

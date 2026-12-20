@@ -15,7 +15,7 @@ function stateClass(state) {
   return '';
 }
 
-export default function JobCard({ job, onOpen, onPreview, onCancel, onRemove, onEdit, onExport }) {
+export default function JobCard({ job, onOpen, onPreview, onCancel, onRemove, onEdit, onExport, onRetry }) {
   const { t } = useTranslation();
   const [confirming, setConfirming] = useState(false);
   useEffect(() => {
@@ -28,7 +28,7 @@ export default function JobCard({ job, onOpen, onPreview, onCancel, onRemove, on
   const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
   const stateText = t(`state.${job.state}`, { defaultValue: job.state });
   const stageText = t(`stage.${job.stage}`, { defaultValue: job.stage || t('stage.queued') });
-  const warnings = job.result?.manifest?.warnings ?? [];
+  const warnings = job.result?.manifest?.warnings ?? job.result?.warnings ?? [];
   const showProgress = ['queued', 'running', 'canceling', 'exporting'].includes(job.state);
   const canDelete = ['done', 'failed', 'canceled', 'review'].includes(job.state);
 
@@ -51,6 +51,9 @@ export default function JobCard({ job, onOpen, onPreview, onCancel, onRemove, on
       flagged: job.result.translation.withFlags ?? 0,
     })
     : '';
+  const errorText = job.errorCode === 'SAME_LANGUAGE'
+    ? t('hint.sameLangDetected', { lang: t(`lang.${job.options?.targetLang || ''}`, { defaultValue: job.options?.targetLang || '' }) })
+    : job.error;
 
   return (
     <article className="job">
@@ -118,7 +121,28 @@ export default function JobCard({ job, onOpen, onPreview, onCancel, onRemove, on
         </div>
       )}
 
-      {job.error && <div className="job-error">{job.error}</div>}
+      {errorText && <div className="job-error">{errorText}</div>}
+
+      {(job.state === 'failed' || job.state === 'canceled') && job.result?.calibratable && (
+        <div className="job-review-row">
+          <button className="btn small ghost job-retry" type="button" onClick={() => onExport(job)}>
+            {t('action.retryExport')}
+          </button>
+          <button className="btn small ghost job-calibrate" type="button" onClick={() => onEdit(job.id)}>
+            {t('action.calibrateAgain')}
+          </button>
+        </div>
+      )}
+
+      {(job.state === 'failed' || job.state === 'canceled')
+        && !job.result?.calibratable
+        && job.errorCode !== 'SAME_LANGUAGE' && (
+        <div className="job-review-row">
+          <button className="btn small ghost job-retry job-retry-task" type="button" onClick={() => onRetry(job)}>
+            {t('action.retryJob')}
+          </button>
+        </div>
+      )}
 
       {job.state === 'done' && job.result?.artifacts?.length > 0 && (
         <div className="artifacts">

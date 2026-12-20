@@ -9,8 +9,8 @@
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://127.0.0.1:5173 && node scripts/dev-electron.mjs\"",
     "build": "vite build",
-    "start": "electron . --no-sandbox",
-    "start:prod": "npm run build && electron . --no-sandbox",
+    "start": "node scripts/dev-electron.mjs --prod",
+    "start:prod": "npm run build && node scripts/dev-electron.mjs --prod",
     "start:dev": "powershell -NoProfile -ExecutionPolicy Bypass -File start.ps1",
     "dist": "npm run build && electron-builder --win portable --x64",
     "dist:zip": "npm run build && electron-builder --win zip --x64",
@@ -42,6 +42,7 @@
       "dist/**/*",
       "src/main.cjs",
       "src/preload.cjs",
+      "src/runtime-layout.cjs",
       "package.json"
     ],
     "extraResources": [
@@ -57,9 +58,18 @@
         "from": "../../packages/translator-core",
         "to": "translator-core",
         "filter": ["src/**/*", "package.json"]
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
+        "from": "scripts/setup-runtime.ps1",
+        "to": "scripts/setup-runtime.ps1"
       }
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -71,10 +81,11 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "VoxSub"
+      "shortcutName": "VoxSub",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     },
     "artifactName": "VoxSub-${version}-${arch}.${ext}"
   }
 }
-
-

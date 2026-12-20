@@ -31,6 +31,9 @@ def _av_open_compat(*args, **kwargs):
 av.open = _av_open_compat
 
 
+_DLL_DIR_HANDLES = []
+
+
 def _configure_cuda_dlls() -> None:
     """Make pip-installed NVIDIA CUDA DLLs visible to CTranslate2 on Windows.
 
@@ -66,7 +69,10 @@ def _configure_cuda_dlls() -> None:
                     continue
                 seen.add(key)
                 try:
-                    os.add_dll_directory(str(dll_dir))
+                    # Keep the returned handle alive for the whole process.
+                    # Dropping it closes the directory immediately, which makes
+                    # CUDA DLL discovery unreliable for CTranslate2.
+                    _DLL_DIR_HANDLES.append(os.add_dll_directory(str(dll_dir)))
                 except OSError:
                     continue
                 os.environ["PATH"] = str(dll_dir) + os.pathsep + os.environ.get("PATH", "")
@@ -114,7 +120,7 @@ def main() -> int:
     ap.add_argument("--input")
     ap.add_argument("--output")
     ap.add_argument("--model", default=os.environ.get("VOXSUB_ASR_MODEL", "small"))
-    ap.add_argument("--model-dir", default=os.environ.get("VOXSUB_ASR_MODEL_DIR", r"D:\learn_\VoxSub\models\faster-whisper"))
+    ap.add_argument("--model-dir", default=os.environ.get("VOXSUB_ASR_MODEL_DIR", os.path.join("models", "faster-whisper")))
     ap.add_argument("--device", default=os.environ.get("VOXSUB_ASR_DEVICE", "cpu"), choices=["cpu", "cuda", "auto"])
     ap.add_argument("--compute-type", default=os.environ.get("VOXSUB_ASR_COMPUTE", "int8"))
     ap.add_argument("--language", default="auto")
@@ -124,6 +130,7 @@ def main() -> int:
     ap.add_argument("--no-vad", dest="vad", action="store_false")
     ap.add_argument("--word-timestamps", action="store_true")
     ap.add_argument("--download-only", action="store_true")
+    ap.add_argument("--vad-scan", action="store_true")
     args = ap.parse_args()
 
     src = Path(args.input) if args.input else None
@@ -137,6 +144,37 @@ def main() -> int:
     started = time.time()
 
     try:
+        if args.vad_scan:
+            if out is None:
+                raise RuntimeError("--vad-scan requires --output")
+            from faster_whisper.audio import decode_audio
+            from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+            audio = decode_audio(str(src), sampling_rate=16000)
+            duration_ms = int(round(len(audio) * 1000 / 16000))
+            chunks = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=500))
+            speech = []
+            for chunk in chunks:
+                start_ms = int(round(int(chunk["start"]) * 1000 / 16000))
+                end_ms = int(round(int(chunk["end"]) * 1000 / 16000))
+                if end_ms > start_ms:
+                    speech.append({"startMs": start_ms, "endMs": end_ms})
+            speech_ms = sum(item["endMs"] - item["startMs"] for item in speech)
+            payload = {
+                "ok": True,
+                "durationMs": duration_ms,
+                "speechMs": speech_ms,
+                "speech": speech,
+            }
+            out.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            print(json.dumps({
+                "ok": True,
+                "output": str(out.resolve()),
+                "durationMs": duration_ms,
+                "speechMs": speech_ms,
+                "speechCount": len(speech),
+            }, ensure_ascii=False))
+            return 0
         if args.download_only:
             model = WhisperModel(
                 args.model,
@@ -171,11 +209,14 @@ def main() -> int:
         )
         rows = []
         for seg in segments:
+            text = str(seg.text or "").strip()
+            if not text:
+                continue
             row = {
                 "id": len(rows) + 1,
                 "start": round(float(seg.start), 3),
                 "end": round(float(seg.end), 3),
-                "text": seg.text.strip(),
+                "text": text,
             }
             if args.word_timestamps and getattr(seg, "words", None):
                 row["words"] = [
@@ -183,6 +224,8 @@ def main() -> int:
                     for w in seg.words
                 ]
             rows.append(row)
+        if not rows:
+            raise RuntimeError("faster-whisper produced no timed segments")
 
         payload = {
             "ok": True,
@@ -218,4 +261,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8")
     raise SystemExit(main())

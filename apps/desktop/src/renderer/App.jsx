@@ -7,6 +7,7 @@ import PreviewModal from './components/PreviewModal';
 import ModelModal from './components/ModelModal';
 import PerformancePanel from './components/PerformancePanel';
 import SubtitleEditor from './components/SubtitleEditor';
+import SettingsModal from './components/SettingsModal';
 import { presetConfig } from './presets';
 
 const DEFAULT_FORM = {
@@ -18,7 +19,7 @@ const DEFAULT_FORM = {
   burn: 'hard',
   encoder: 'auto',
   stylePreset: 'landscape',
-  asrModel: 'small',
+  asrModel: 'large-v3',
   asrDevice: 'auto',
   keepAlive: '2h',
   preheatScope: 'task',
@@ -31,6 +32,14 @@ function basename(filePath) {
   return String(filePath ?? '').split(/[\\/]/).pop() || '';
 }
 
+function jobErrorText(t, job) {
+  if (job?.errorCode === 'SAME_LANGUAGE') {
+    const code = job.options?.targetLang || '';
+    return t('hint.sameLangDetected', { lang: t(`lang.${code}`, { defaultValue: code }) });
+  }
+  return job?.error || '';
+}
+
 export default function App() {
   const { t, i18n } = useTranslation();
   const [info, setInfo] = useState({ jobsDir: 'jobs' });
@@ -41,7 +50,9 @@ export default function App() {
   const [preview, setPreview] = useState(null);
   const [editorJobId, setEditorJobId] = useState(null);
   const editorJobIdRef = useRef(null);
+  const editorFlushRef = useRef(null);
   const reviewSeenRef = useRef(new Set());
+  const jobStatesRef = useRef(new Map());
   const [hint, setHint] = useState({ text: t('composer.hint'), error: false });
   const [activePreset, setActivePreset] = useState(null);
   const [modelPicker, setModelPicker] = useState(null);
@@ -65,6 +76,8 @@ export default function App() {
   });
   const [ollamaBusy, setOllamaBusy] = useState('');
   const [ollamaProgress, setOllamaProgress] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [initialSetupOpen, setInitialSetupOpen] = useState(false);
 
   const notify = useCallback((text, error = false) => {
     setHint({ text, error });
@@ -142,9 +155,12 @@ export default function App() {
       const result = await window.voxsub.ensureOllama();
       await refreshOllama();
       if (result?.ok) {
+        await refreshModels(true);
         notify(t('hint.ollamaReady', { version: result.version || '—' }));
       } else if (result?.needsInstall) {
         notify(t('hint.ollamaInstallNeeded'), true);
+        setInitialSetupOpen(true);
+        setSettingsOpen(true);
       } else {
         notify(t('hint.ollamaFailed', { error: result?.error || 'unknown' }), true);
       }
@@ -154,7 +170,7 @@ export default function App() {
       setOllamaBusy('');
       setOllamaProgress(null);
     }
-  }, [notify, ollamaBusy, refreshOllama, t]);
+  }, [notify, ollamaBusy, refreshModels, refreshOllama, t]);
 
   useEffect(() => {
     refreshStatus();
@@ -254,10 +270,24 @@ export default function App() {
       return undefined;
     }
     let unsubscribe = null;
-    window.voxsub.getInfo().then((value) => setInfo(value)).catch(() => {});
-    window.voxsub.listJobs().then((list) => setJobs(list)).catch(() => {});
+    window.voxsub.getInfo().then((value) => {
+      setInfo(value);
+      if (value?.openSetupOnLaunch) {
+        setInitialSetupOpen(true);
+        setSettingsOpen(true);
+      }
+    }).catch(() => {});
+    window.voxsub.listJobs().then((list) => {
+      for (const job of list) {
+        if (!jobStatesRef.current.has(job.id)) jobStatesRef.current.set(job.id, job.state);
+      }
+      setJobs(list);
+    }).catch(() => {});
     refreshModels();
     unsubscribe = window.voxsub.onJobUpdate((job) => {
+      const previousState = jobStatesRef.current.get(job.id);
+      jobStatesRef.current.set(job.id, job.state);
+      const stateChanged = previousState !== job.state;
       setJobs((prev) => {
         const idx = prev.findIndex((x) => x.id === job.id);
         if (idx === -1) return [job, ...prev];
@@ -265,7 +295,7 @@ export default function App() {
         next[idx] = job;
         return next;
       });
-      if (job.state === 'review') {
+      if (job.state === 'review' && stateChanged) {
         if (editorJobIdRef.current === job.id) {
           reviewSeenRef.current.add(job.id);
         } else if (!reviewSeenRef.current.has(job.id)) {
@@ -277,9 +307,9 @@ export default function App() {
           }
         }
       }
-      if (job.state === 'done') notify(t('hint.done', { name: basename(job.options?.input) }));
-      if (job.state === 'failed') notify(t('hint.failed', { error: job.error }), true);
-      if (['done', 'canceled'].includes(job.state) && editorJobIdRef.current === job.id) {
+      if (job.state === 'done' && stateChanged) notify(t('hint.done', { name: basename(job.options?.input) }));
+      if (job.state === 'failed' && stateChanged) notify(t('hint.failed', { error: jobErrorText(t, job) }), true);
+      if (stateChanged && ['done', 'canceled'].includes(job.state) && editorJobIdRef.current === job.id) {
         setEditorJobId(null);
       }
     });
@@ -287,6 +317,30 @@ export default function App() {
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, [notify, t, refreshModels]);
+
+  const registerEditorFlush = useCallback((flush) => {
+    editorFlushRef.current = flush;
+  }, []);
+
+  useEffect(() => {
+    if (!window.voxsub?.onBeforeClose) return undefined;
+    return window.voxsub.onBeforeClose(async () => {
+      let ok = true;
+      if (editorFlushRef.current) {
+        try {
+          ok = await editorFlushRef.current();
+        } catch {
+          ok = false;
+        }
+      }
+      if (!ok) notify(t('hint.saveBeforeCloseFailed'), true);
+      try {
+        await window.voxsub.respondClose(ok);
+      } catch {
+        // Main's timeout will close the window if the reply cannot be delivered.
+      }
+    });
+  }, [notify, t]);
 
   const pickVideo = useCallback(async () => {
     const filePath = await window.voxsub.pickVideo();
@@ -300,7 +354,11 @@ export default function App() {
   }, [notify, t]);
 
   const updateField = useCallback((key, value) => {
-    setForm((prev) => ({ ...prev, [key]: value }));
+    setForm((prev) => {
+      const next = { ...prev, [key]: value };
+      if (key === 'review' && value !== 'off' && prev.reviewModel === 'off') next.reviewModel = 'auto';
+      return next;
+    });
     setActivePreset(null);
   }, []);
 
@@ -324,8 +382,28 @@ export default function App() {
       if (!asrInfo.downloaded) return notify(t('hint.qwenDownloadFirst'), true);
     }
     setStarting(true);
-    notify(t('hint.started'));
     try {
+      if (form.source === 'auto' && asrInfo?.backend !== 'qwen3-asr' && typeof window.voxsub.detectLanguage === 'function') {
+        notify(t('hint.detectingLanguage'));
+        try {
+          const detected = await window.voxsub.detectLanguage({
+            input: inputPath,
+            asrModel: form.asrModel,
+            asrDevice: form.asrDevice,
+          });
+          if (detected?.ok
+            && detected.language === form.target
+            && Number(detected.language_probability) >= 0.8) {
+            const lang = t(`lang.${detected.language}`, { defaultValue: detected.language });
+            notify(t('hint.sameLangDetected', { lang }), true);
+            return;
+          }
+        } catch {
+          // Language preflight is best-effort; the job validates the detected
+          // language after ASR as the final safety net.
+        }
+      }
+      notify(t('hint.started'));
       await window.voxsub.addJob({
         input: inputPath,
         sourceLang: form.source,
@@ -380,6 +458,7 @@ export default function App() {
         return;
       }
       setJobs((prev) => prev.filter((job) => job.id !== id));
+      jobStatesRef.current.delete(id);
       if (editorJobIdRef.current === id) setEditorJobId(null);
       notify(t('hint.removedWithFiles'));
     } catch (err) {
@@ -399,6 +478,19 @@ export default function App() {
     }
   }, [notify, t]);
 
+  const retryFromCard = useCallback(async (job) => {
+    try {
+      const result = await window.voxsub.retryJob(job.id);
+      if (result?.ok === false) {
+        notify(t('hint.retryFailed', { error: 'job is not retryable' }), true);
+        return;
+      }
+      notify(t('hint.retryQueued'));
+    } catch (err) {
+      notify(t('hint.retryFailed', { error: err.message || String(err) }), true);
+    }
+  }, [notify, t]);
+
   const handleExported = useCallback(() => {
     notify(t('hint.exportStarted'));
   }, [notify, t]);
@@ -406,6 +498,16 @@ export default function App() {
   const changeLocale = useCallback((lng) => {
     i18n.changeLanguage(lng);
   }, [i18n]);
+
+  const openSettings = useCallback(() => {
+    setInitialSetupOpen(false);
+    setSettingsOpen(true);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setInitialSetupOpen(false);
+  }, []);
 
   const selectDraft = useCallback((value) => {
     updateField('draftModel', value);
@@ -466,6 +568,7 @@ export default function App() {
         ollamaBusy={ollamaBusy}
         ollamaProgress={ollamaProgress}
         onEnsureOllama={ensureOllama}
+        onOpenSettings={openSettings}
       />
       <main className="layout">
         <Composer
@@ -500,6 +603,7 @@ export default function App() {
           onRemove={removeJob}
           onEdit={openEditor}
           onExport={exportFromCard}
+          onRetry={retryFromCard}
         />
       </main>
       <ModelModal
@@ -524,9 +628,23 @@ export default function App() {
         onClose={() => setPreview(null)}
         onOpen={openPath}
       />
+      <SettingsModal
+        open={settingsOpen}
+        info={info}
+        initialSetupOpen={initialSetupOpen}
+        onClose={closeSettings}
+        onInfoChange={setInfo}
+        onEnvironmentChanged={() => {
+          refreshOllama();
+          refreshModels(true);
+          refreshStatus();
+        }}
+      />
       {editorJobId && (
         <SubtitleEditor
+          key={editorJobId}
           jobId={editorJobId}
+          registerFlush={registerEditorFlush}
           onClose={closeEditor}
           onExported={handleExported}
         />

@@ -26,7 +26,9 @@ import {
   SUPPORTED_LANGS,
   DEFAULT_DRAFT_MODEL,
   DEFAULT_REVIEW_MODEL,
+  REVIEW_MODEL_OFF,
   DEFAULT_KEEP_ALIVE,
+  DEFAULT_ASR_MODEL,
   MODEL_VRAM_GB,
   ASR_VRAM_GB,
   profileForModel,
@@ -47,6 +49,7 @@ import {
   validateForExport,
   sortedCuesForExport,
 } from './translation-store.mjs';
+import { beginExportStaging, publishExportStaging } from './export-publish.mjs';
 
 function throwIfAborted(signal) {
   if (!signal?.aborted) return;
@@ -88,13 +91,26 @@ function formatDuration(ms) {
   return `${s} 秒`;
 }
 
+function formatGapClock(ms) {
+  const total = Math.max(0, Math.round(Number(ms) || 0));
+  const m = Math.floor(total / 60_000);
+  const s = Math.floor((total % 60_000) / 1000);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(total % 1000).padStart(3, '0')}`;
+}
+
+function sameLanguageError(sourceLang, targetLang) {
+  const err = new Error(`detected source language (${sourceLang}) matches target language (${targetLang})`);
+  err.code = 'SAME_LANGUAGE';
+  return err;
+}
+
 function mdCell(value) {
   return String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 }
 
 const REVIEW_LABELS = {
-  flagged: '只重译有标记（flagged）',
-  all: '全部重译（all）',
+  flagged: '质量抽检（flagged：标记/高风险全检 + 分层随机抽样）',
+  all: '全部候选复核（all）',
   off: '关闭（off）',
 };
 
@@ -123,7 +139,7 @@ function buildConfigMarkdown(ctx) {
   } = ctx;
   const {
     jobId, createdAt, input, sourceLang, targetLang, subtitleSource, reviewMode, requestedReview,
-    draftProfile, reviewProfile, asr, glossary, warnings, options,
+    draftProfile, reviewProfile, asr, glossary, warnings, options, reviewPolicy,
   } = prepared;
   const source = LANGS[sourceLang];
   const target = LANGS[targetLang];
@@ -132,17 +148,40 @@ function buildConfigMarkdown(ctx) {
     : '关闭';
   const reviewed = prepared.translationSummary?.reviewed ?? 0;
   const total = summary?.total ?? 0;
+  const reviewCounts = reviewPolicy?.counts ?? {};
+  const reviewOutcomes = prepared.translationSummary?.reviewOutcomes ?? {};
+  const reviewCoverageText = reviewPolicy?.enabled
+    ? `送检 ${reviewCounts.selected ?? 0}/${reviewCounts.total ?? total} 条`
+      + `（规则 ${reviewCounts.flagged ?? 0}，高风险 ${reviewCounts.highRisk ?? 0}，随机抽检 ${reviewCounts.sampled ?? 0}；`
+      + `比例 ${Number(reviewPolicy.sampleRate ?? 0) * 100}%，种子 ${reviewPolicy.seed ?? '—'}）`
+    : '未启用';
+  const reviewOutcomeText = Object.entries(reviewOutcomes)
+    .map(([key, value]) => `${key} × ${value}`)
+    .join('，') || '无';
+  const judgeStats = reviewPolicy?.judge;
+  const judgeText = judgeStats?.enabled
+    ? `模型 ${judgeStats.model}，评估 ${judgeStats.evaluated ?? 0} 条：candidate_ok ${judgeStats.candidateOk ?? 0}，candidate_bad ${judgeStats.candidateBad ?? 0}，uncertain ${judgeStats.uncertain ?? 0}`
+    : '未启用';
+  const riskText = Object.entries(reviewPolicy?.riskReasonCounts ?? {})
+    .map(([key, value]) => `${key} × ${value}`)
+    .join('，') || '无';
+  const timingBreakdown = timings.translationBreakdown;
   const flagCounts = summary?.flagCounts ?? {};
   const flagText = Object.entries(flagCounts).map(([key, value]) => `${key} × ${value}`).join('，') || '无';
   const asrText = asr
     ? `${asr.model || options.asrModel || '—'} · ${asr.device || options.asrDevice || '—'} · ${asr.compute_type || options.asrCompute || '—'} · ${asr.language || '—'}${asr.language_probability != null ? `（p=${asr.language_probability}）` : ''}`
     : '—（使用内嵌字幕）';
+  const gapByCoverage = asr?.gapFill?.method === 'vad-coverage';
+  const gapFilled = asr?.gapFill?.gaps?.filter((item) => item.status === 'filled').length ?? 0;
+  const gapResidual = asr?.gapFill?.residual?.length ?? 0;
   const gapText = !asr
     ? '—（内嵌字幕，不适用）'
     : asr.backend === 'qwen3-asr'
       ? '不适用（Qwen 全文转写）'
       : asr.gapFill?.enabled
-        ? `${asr.gapFill.gaps?.length ?? 0} 个空档，补回 ${asr.gapFill.added ?? 0} 条（${asr.gapFill.gaps?.filter((item) => item.status === 'filled').length ?? 0} 段有内容）`
+        ? gapByCoverage
+          ? `${asr.gapFill.gaps?.length ?? 0} 处语音无字幕，补回 ${asr.gapFill.added ?? 0} 条（${gapFilled} 处已补齐${gapResidual ? `，${gapResidual} 处仍缺` : ''}）`
+          : `${asr.gapFill.gaps?.length ?? 0} 个空档，补回 ${asr.gapFill.added ?? 0} 条（${gapFilled} 段有内容）`
         : '关闭';
   const styleText = style
     ? `${options.stylePreset || 'landscape'} · ${style.fontName || '—'} ${style.fontSize || ''}`.trim()
@@ -190,7 +229,10 @@ function buildConfigMarkdown(ctx) {
     `| 初翻 | ${draftProfile.label} | ${modelTag(draftProfile)} |`,
     `| 抽检 | ${review} | ${reviewProfile ? modelTag(reviewProfile) : '—'} |`,
     `| 抽检策略 | ${REVIEW_LABELS[reviewMode] || reviewMode} | 请求值：${requestedReview || '—'} |`,
-    `| 抽检结果 | 重译 ${reviewed} 条 | 校准后 ${summary?.flagged ?? 0} 条带标记 |`,
+    `| 复核覆盖 | ${reviewCoverageText} | — |`,
+    `| 高风险原因（可重叠） | ${riskText} | — |`,
+    `| 复核结果 | 采纳候选 ${reviewed} 条 | ${reviewOutcomeText} |`,
+    `| 语义裁判（无标记冲突） | ${judgeText} | — |`,
     `| 语音识别 | ${asrText} | — |`,
     `| ASR 漏段补偿 | ${gapText} | — |`,
     '',
@@ -202,6 +244,15 @@ function buildConfigMarkdown(ctx) {
     `| 语音识别 | ${formatDuration(timings.asrMs)} |`,
     `| ASR 漏段补偿 | ${formatDuration(timings.asrGapFillMs)} |`,
     `| 翻译 + 抽检 | ${formatDuration(timings.translateMs)} |`,
+    ...(timingBreakdown ? [
+      `| ↳ 初稿生成 | ${formatDuration(timingBreakdown.draftMs)} |`,
+      `| ↳ 复核候选 | ${formatDuration(timingBreakdown.reviewMs)} |`,
+      `| ↳ 语义裁判（${timingBreakdown.judgeAttempts ?? 0} 次尝试） | ${formatDuration(timingBreakdown.judgeMs)} |`,
+      `| ↳ 初稿预热 | ${formatDuration(timingBreakdown.draftWarmMs)} |`,
+      `| ↳ 复核预热 | ${formatDuration(timingBreakdown.reviewWarmMs)} |`,
+      `| ↳ 裁判预热 | ${formatDuration(timingBreakdown.judgeWarmMs)} |`,
+      `| ↳ 翻译内未归因 | ${formatDuration(timingBreakdown.unaccountedMs)} |`,
+    ] : []),
     `| 导出（视频/SRT） | ${formatDuration(timings.exportMs)} |`,
     `| 总耗时 | ${formatDuration(elapsedMs)} |`,
     '',
@@ -306,6 +357,8 @@ function translateRange(progress, phase, done, total) {
   const ratio = done / Math.max(1, total);
   if (phase === 'review') {
     progress('translate', { percent: 70 + Math.round(ratio * 20), message: 'review' });
+  } else if (phase === 'judge') {
+    progress('translate', { percent: 90 + Math.round(ratio * 2), message: 'judge' });
   } else if (phase === 'fallback') {
     progress('translate', { percent: 92, message: 'fallback' });
   } else {
@@ -378,9 +431,14 @@ export async function prepareJob(opts, context = {}) {
   context.onJobDir?.(jobDir);
   const warnings = [];
   const started = Date.now();
-  const timings = { probeMs: 0, asrMs: 0, asrGapFillMs: 0, translateMs: 0 };
+  const timings = {
+    probeMs: 0, asrMs: 0, asrGapFillMs: 0, translateMs: 0,
+    draftWarmMs: 0, reviewWarmMs: 0, judgeWarmMs: 0, translationBreakdown: null,
+  };
   const glossaryEntries = parseGlossary(opts.glossary ?? '');
   const progress = (stage, extra = {}) => (context.onProgress ?? opts.onProgress)?.({ stage, ...extra });
+  const asrModel = opts.asrModel
+    || (opts.asrBackend === 'qwen3-asr' ? 'qwen3-asr-1.7b' : DEFAULT_ASR_MODEL);
 
   progress('probe', { percent: 0 });
   const probeStarted = Date.now();
@@ -399,6 +457,9 @@ export async function prepareJob(opts, context = {}) {
   let subtitleSource;
   let sourceLang = opts.sourceLang ?? 'auto';
   let asr = null;
+  if (sourceLang !== 'auto' && sourceLang === targetLang) {
+    throw sameLanguageError(sourceLang, targetLang);
+  }
 
   const reviewMode = opts.reviewMode ?? 'flagged';
   const keepAlive = opts.keepAlive || DEFAULT_KEEP_ALIVE;
@@ -418,20 +479,22 @@ export async function prepareJob(opts, context = {}) {
     if (bitmapSubs.length) warnings.push('source also has bitmap subtitles; only the embedded text track was used');
   } else {
     if (!hasAudio(probeData)) throw new Error('no audio stream for ASR');
-    if (opts.asrBackend === 'qwen3-asr') {
-      // Qwen3-ASR 1.7B needs ~4 GB VRAM; release Ollama first on 8 GB cards.
-      try {
-        const resident = await ps();
-        let released = 0;
-        for (const item of resident.models ?? []) {
-          if (!item?.name) continue;
-          await unloadModel({ model: item.name });
-          released++;
-        }
-        if (released) progress('asr', { percent: 4, message: 'released Ollama VRAM' });
-      } catch {
-        // Best-effort: the worker will fall back to CPU if CUDA is unavailable.
+    // The review model stays resident after a job (2h keep_alive) while the
+    // next job starts with ASR. On a small GPU that makes the second job fail
+    // with CUDA/host OOM before ASR can even load (observed with large-v3 on
+    // the 16 GB host + 8 GB GPU). Release Ollama before every ASR load, not
+    // only for Qwen3-ASR. On CPU-only ASR this is still harmless best effort.
+    try {
+      const resident = await ps();
+      let released = 0;
+      for (const item of resident.models ?? []) {
+        if (!item?.name) continue;
+        await unloadModel({ model: item.name });
+        released++;
       }
+      if (released) progress('asr', { percent: 4, message: 'released Ollama VRAM for ASR' });
+    } catch {
+      // Best-effort: the worker will fall back to CPU if CUDA is unavailable.
     }
     progress('asr', { percent: 5, message: 'transcribing audio' });
     const asrSrt = path.join(work, 'original.asr.srt');
@@ -439,7 +502,7 @@ export async function prepareJob(opts, context = {}) {
     asr = await transcribe({
       input,
       output: asrSrt,
-      model: opts.asrModel,
+      model: asrModel,
       device: opts.asrDevice,
       computeType: opts.asrCompute,
       language: sourceLang === 'auto' ? 'auto' : sourceLang,
@@ -460,6 +523,7 @@ export async function prepareJob(opts, context = {}) {
     originalSrt = asrSrt;
     subtitleSource = 'asr';
     if (sourceLang === 'auto') sourceLang = asr.language;
+    if (sourceLang === targetLang) throw sameLanguageError(sourceLang, targetLang);
     if (bitmapSubs.length) warnings.push('source has only bitmap subtitles; generated text comes from ASR and may differ');
     if (Number(asr.total_seconds) > 0) progress('asr', { percent: 35, message: `ASR ${asr.language} (${asr.language_probability})` });
 
@@ -471,7 +535,7 @@ export async function prepareJob(opts, context = {}) {
           srtPath: asrSrt,
           workDir: path.join(work, 'asr-gaps'),
           language: sourceLang,
-          model: opts.asrModel,
+          model: asrModel,
           device: opts.asrDevice,
           computeType: opts.asrCompute,
           python: opts.asrPython,
@@ -485,15 +549,30 @@ export async function prepareJob(opts, context = {}) {
         warnings.push(`ASR gap fill failed: ${err?.message || err}`);
       }
       timings.asrGapFillMs = Date.now() - gapStarted;
+      const residual = asr.gapFill?.residual ?? [];
+      if (residual.length) {
+        const missingMs = residual.reduce((sum, item) => sum + item.missingMs, 0);
+        const spans = residual.slice(0, 3)
+          .map((item) => `${formatGapClock(item.startMs)}–${formatGapClock(item.endMs)}`)
+          .join('、');
+        const more = residual.length > 3 ? ` 等 ${residual.length} 处` : '';
+        warnings.push(`字幕覆盖检查：仍有 ${residual.length} 处语音没有字幕（共 ${(missingMs / 1000).toFixed(1)} 秒）：${spans}${more}`);
+      }
+      if (asr.gapFill?.errors?.length) {
+        warnings.push(`ASR 漏段补回转写失败：${asr.gapFill.errors[0]}`);
+      }
     }
   }
 
   throwIfAborted(signal);
   if (!SUPPORTED_LANGS.includes(sourceLang)) throw new Error(`unsupported source language: ${sourceLang}`);
-  if (sourceLang === targetLang) throw new Error('source and target must differ');
+  if (sourceLang === targetLang) throw sameLanguageError(sourceLang, targetLang);
 
   if (reviewMode !== 'off') {
     reviewProfile = resolveReviewProfile(sourceLang, targetLang, requestedReview);
+  }
+  if (reviewMode !== 'off' && !reviewProfile && String(requestedReview) !== REVIEW_MODEL_OFF) {
+    throw new Error(`review is enabled but no review model resolved for ${sourceLang}->${targetLang} (${requestedReview})`);
   }
 
   let originalCues = parseSrt(fs.readFileSync(originalSrt, 'utf8'));
@@ -510,7 +589,7 @@ export async function prepareJob(opts, context = {}) {
   if (opts.asrPersistent && reviewProfile && getAsrStatus().state === 'loaded') {
     const translationVram = new Set([draftProfile.id, reviewProfile.id]);
     const totalVram = [...translationVram].reduce((sum, id) => sum + (MODEL_VRAM_GB[id] ?? 3.0), 0)
-      + (ASR_VRAM_GB[opts.asrModel] ?? 1.5);
+      + (ASR_VRAM_GB[asrModel] ?? 1.5);
     if (reviewProfile.id === 'hy-mt-7b' || totalVram > 6.8) {
       await releaseAsrSession('vram');
       progress('warmup', { percent: 37, message: 'released ASR VRAM' });
@@ -520,7 +599,9 @@ export async function prepareJob(opts, context = {}) {
   // On an 8 GB card the draft and review models cannot stay resident together.
   // Warm only the draft now; the review model is warmed right before its pass.
   progress('warmup', { percent: 38, message: draftProfile.model });
+  const draftWarmStarted = Date.now();
   await warmModel(draftProfile, keepAlive);
+  timings.draftWarmMs = Date.now() - draftWarmStarted;
   throwIfAborted(signal);
   progress('translate', { percent: 40, message: `${sourceLang} -> ${targetLang}` });
   const translateStarted = Date.now();
@@ -533,17 +614,52 @@ export async function prepareJob(opts, context = {}) {
     reviewModel: requestedReview,
     keepAlive,
     glossary: glossaryEntries,
+    reviewSampleRate: opts.reviewSampleRate,
+    reviewSampleSeed: opts.reviewSampleSeed,
+    reviewStratumMs: opts.reviewStratumMs,
+    judgeConflicts: opts.judgeConflicts !== false,
+    contextWindow: opts.contextWindow,
+    hyPromptStyle: opts.hyPromptStyle,
     base: OLLAMA_BASE,
     signal,
     onReviewStart: async () => {
       if (!reviewProfile || reviewProfile.model === draftProfile.model) return;
       progress('translate', { percent: 70, message: `warm ${reviewProfile.model}` });
+      const warmStarted = Date.now();
       await warmModel(reviewProfile, keepAlive);
+      timings.reviewWarmMs += Date.now() - warmStarted;
+      throwIfAborted(signal);
+    },
+    onJudgeStart: async () => {
+      if (!draftProfile || draftProfile.mode !== 'chat-json') return;
+      progress('translate', { percent: 89, message: `warm judge ${draftProfile.model}` });
+      const warmStarted = Date.now();
+      await warmModel(draftProfile, keepAlive);
+      timings.judgeWarmMs += Date.now() - warmStarted;
       throwIfAborted(signal);
     },
     onProgress: ({ phase, done, total }) => translateRange(progress, phase, done, total),
   });
   timings.translateMs = Date.now() - translateStarted;
+  const breakdown = translation.summary.timing ?? null;
+  if (breakdown) {
+    timings.translationBreakdown = {
+      draftMs: breakdown.draftMs ?? 0,
+      reviewMs: breakdown.reviewMs ?? 0,
+      judgeMs: breakdown.judgeMs ?? 0,
+      judgeAttempts: breakdown.judgeAttempts ?? 0,
+      judgeCalls: breakdown.judgeCalls ?? 0,
+      draftWarmMs: timings.draftWarmMs,
+      reviewWarmMs: timings.reviewWarmMs,
+      judgeWarmMs: timings.judgeWarmMs,
+      unaccountedMs: Math.max(0, timings.translateMs
+        - (breakdown.draftMs ?? 0)
+        - (breakdown.reviewMs ?? 0)
+        - (breakdown.judgeMs ?? 0)
+        - timings.reviewWarmMs
+        - timings.judgeWarmMs),
+    };
+  }
   throwIfAborted(signal);
 
   const finalItems = translation.cues;
@@ -568,6 +684,7 @@ export async function prepareJob(opts, context = {}) {
     reviewed: Boolean(item.reviewed),
     edited: false,
     fallback: Boolean(item.fallback),
+    review: item.review ?? null,
   }));
 
   const durationMs = Math.round((Number(probeData.duration) || 0) * 1000);
@@ -617,6 +734,8 @@ export async function prepareJob(opts, context = {}) {
     reviewProfile: reviewProfile
       ? { id: reviewProfile.id, model: reviewProfile.model, label: reviewProfile.label }
       : null,
+    reviewPolicy: translation.summary.reviewPolicy ?? null,
+    reviewOutcomes: translation.summary.reviewOutcomes ?? {},
     glossary: glossaryEntries,
     asr: asrSummary(asr),
     warnings,
@@ -651,6 +770,8 @@ export async function prepareJob(opts, context = {}) {
       reviewed: prepared.translationSummary?.reviewed ?? 0,
       draftModel: draftProfile.model,
       reviewModel: reviewProfile?.model ?? null,
+      reviewPolicy: translation.summary.reviewPolicy ?? null,
+      reviewOutcomes: translation.summary.reviewOutcomes ?? {},
     },
     warnings,
     elapsedMs: prepared.elapsedMs,
@@ -710,190 +831,214 @@ export async function exportJob(jobDir, context = {}) {
     fs.writeFileSync(bilingualSrt, serializeSrt(cues, { bilingual: true }), 'utf8');
   }
 
-  const artifacts = [];
   const audioArgs = audioArgsFor(probeData);
-  const artifact1 = path.join(exportDir, `01_original_with_subs${pickMuxContainer(input).ext}`);
-  progress('export', { percent: 64, message: 'muxing original subtitles' });
-  await muxSubtitle({
-    video: input,
-    subtitle: originalCopy,
-    out: artifact1,
-    language: sourceLang,
-    signal,
-    audioArgs,
-  });
-  artifacts.push({
-    kind: 'original_with_subtitles_video',
-    file: artifact1,
-    format: path.extname(artifact1).slice(1),
-    reused: false,
-  });
-  throwIfAborted(signal);
 
-  const artifact2 = burnMode === 'soft'
-    ? path.join(exportDir, '02_translated_softsub.mkv')
-    : path.join(exportDir, '02_translated_hardsub.mp4');
-  let encoder = 'libx264';
-  const style = styleForPreset(options.stylePreset ?? 'landscape', targetLang, videoStream?.height);
-  if (burnMode === 'soft') {
-    progress('export', { percent: 78, message: 'muxing translated subtitles' });
+  // Build every artifact in a sibling staging folder. Only a complete export
+  // is swapped in, so a failed re-export cannot mix new and old files in the
+  // live export folder. A locked folder keeps the staged result for recovery.
+  const stagingDir = beginExportStaging(exportDir);
+  const stagedPath = (file) => path.join(stagingDir, path.basename(file));
+  let published = false;
+  try {
+    const artifacts = [];
+    const artifact1 = path.join(exportDir, `01_original_with_subs${pickMuxContainer(input).ext}`);
+    progress('export', { percent: 64, message: 'muxing original subtitles' });
     await muxSubtitle({
       video: input,
-      subtitle: translatedSrt,
-      out: artifact2,
-      language: targetLang,
+      subtitle: originalCopy,
+      out: stagedPath(artifact1),
+      language: sourceLang,
       signal,
       audioArgs,
     });
-  } else {
-    try {
-      encoder = await chooseVideoEncoder(options.encoder ?? 'auto');
-    } catch {
-      encoder = 'libx264';
-    }
-    const doBurn = (videoEncoder) => burnSubtitle({
-      video: input,
-      subtitle: translatedSrt,
-      out: artifact2,
-      lang: targetLang,
-      signal,
-      encoder: videoEncoder,
-      style,
-      audioArgs,
-      onProgress: ({ seconds }) => {
-        const total = Number(probeData.duration) || 1;
-        progress('export', { percent: 78 + Math.round(Math.min(1, seconds / total) * 14), message: 'burn' });
-      },
+    artifacts.push({
+      kind: 'original_with_subtitles_video',
+      file: artifact1,
+      format: path.extname(artifact1).slice(1),
+      reused: false,
     });
-    progress('export', { percent: 78, message: `burning translated subtitles (${encoder})` });
-    try {
-      await doBurn(encoder);
-    } catch (err) {
-      if (encoder === 'libx264') throw err;
-      prepared.warnings.push(`hardware encoder ${encoder} failed; fell back to libx264`);
-      encoder = 'libx264';
-      await doBurn(encoder);
+    throwIfAborted(signal);
+
+    const artifact2 = burnMode === 'soft'
+      ? path.join(exportDir, '02_translated_softsub.mkv')
+      : path.join(exportDir, '02_translated_hardsub.mp4');
+    let encoder = 'libx264';
+    const style = styleForPreset(options.stylePreset ?? 'landscape', targetLang, videoStream?.height);
+    if (burnMode === 'soft') {
+      progress('export', { percent: 78, message: 'muxing translated subtitles' });
+      await muxSubtitle({
+        video: input,
+        subtitle: translatedSrt,
+        out: stagedPath(artifact2),
+        language: targetLang,
+        signal,
+        audioArgs,
+      });
+    } else {
+      try {
+        encoder = await chooseVideoEncoder(options.encoder ?? 'auto');
+      } catch {
+        encoder = 'libx264';
+      }
+      const doBurn = (videoEncoder) => burnSubtitle({
+        video: input,
+        subtitle: translatedSrt,
+        out: stagedPath(artifact2),
+        lang: targetLang,
+        signal,
+        encoder: videoEncoder,
+        style,
+        audioArgs,
+        onProgress: ({ seconds }) => {
+          const total = Number(probeData.duration) || 1;
+          progress('export', { percent: 78 + Math.round(Math.min(1, seconds / total) * 14), message: 'burn' });
+        },
+      });
+      progress('export', { percent: 78, message: `burning translated subtitles (${encoder})` });
+      try {
+        await doBurn(encoder);
+      } catch (err) {
+        if (encoder === 'libx264') throw err;
+        prepared.warnings.push(`hardware encoder ${encoder} failed; fell back to libx264`);
+        encoder = 'libx264';
+        await doBurn(encoder);
+      }
     }
-  }
-  artifacts.push({
-    kind: burnMode === 'soft' ? 'translated_softsub_video' : 'translated_hardsub_video',
-    file: artifact2,
-    format: path.extname(artifact2).slice(1),
-    reused: false,
-  });
-  throwIfAborted(signal);
+    artifacts.push({
+      kind: burnMode === 'soft' ? 'translated_softsub_video' : 'translated_hardsub_video',
+      file: artifact2,
+      format: path.extname(artifact2).slice(1),
+      reused: false,
+    });
+    throwIfAborted(signal);
 
-  const artifact3 = path.join(exportDir, '03_original.srt');
-  const artifact4 = path.join(exportDir, '04_translated.srt');
-  fs.copyFileSync(originalCopy, artifact3);
-  fs.copyFileSync(translatedSrt, artifact4);
-  artifacts.push({ kind: 'original_subtitle', file: artifact3, format: 'srt', reused: false });
-  artifacts.push({ kind: 'translated_subtitle', file: artifact4, format: 'srt', reused: false });
-  if (bilingualSrt) {
-    const artifact5 = path.join(exportDir, '05_bilingual.srt');
-    fs.copyFileSync(bilingualSrt, artifact5);
-    artifacts.push({ kind: 'bilingual_subtitle', file: artifact5, format: 'srt', reused: false });
-  }
+    const artifact3 = path.join(exportDir, '03_original.srt');
+    const artifact4 = path.join(exportDir, '04_translated.srt');
+    fs.copyFileSync(originalCopy, stagedPath(artifact3));
+    fs.copyFileSync(translatedSrt, stagedPath(artifact4));
+    artifacts.push({ kind: 'original_subtitle', file: artifact3, format: 'srt', reused: false });
+    artifacts.push({ kind: 'translated_subtitle', file: artifact4, format: 'srt', reused: false });
+    if (bilingualSrt) {
+      const artifact5 = path.join(exportDir, '05_bilingual.srt');
+      fs.copyFileSync(bilingualSrt, stagedPath(artifact5));
+      artifacts.push({ kind: 'bilingual_subtitle', file: artifact5, format: 'srt', reused: false });
+    }
 
-  // The desktop preview cannot render mov_text/mkv subtitle tracks inside a
-  // <video> element. Point every video artifact at the matching SRT so the
-  // renderer can draw an overlay and prove that every cue exists.
-  const originalVideo = artifacts.find((a) => a.kind === 'original_with_subtitles_video');
-  if (originalVideo) originalVideo.subtitleFile = artifact3;
-  const translatedVideo = artifacts.find((a) => (
-    a.kind === 'translated_hardsub_video' || a.kind === 'translated_softsub_video'
-  ));
-  if (translatedVideo && burnMode === 'soft') translatedVideo.subtitleFile = artifact4;
+    // The desktop preview cannot render mov_text/mkv subtitle tracks inside a
+    // <video> element. Point every video artifact at the matching SRT so the
+    // renderer can draw an overlay and prove that every cue exists.
+    const originalVideo = artifacts.find((a) => a.kind === 'original_with_subtitles_video');
+    if (originalVideo) originalVideo.subtitleFile = artifact3;
+    const translatedVideo = artifacts.find((a) => (
+      a.kind === 'translated_hardsub_video' || a.kind === 'translated_softsub_video'
+    ));
+    if (translatedVideo && burnMode === 'soft') translatedVideo.subtitleFile = artifact4;
 
-  timings.exportMs = Date.now() - started;
-  const exportedAt = new Date().toISOString();
-  const elapsedMs = Number(prepared.elapsedMs ?? 0) + timings.exportMs;
-  const configPath = path.join(exportDir, '00_翻译配置.md');
-  const configText = buildConfigMarkdown({
-    prepared,
-    calibration: diff,
-    summary,
-    artifacts,
-    timings,
-    elapsedMs,
-    exportedAt,
-    style: burnMode === 'hard' ? style : null,
-    encoder,
-  });
-  fs.writeFileSync(configPath, configText, 'utf8');
-  artifacts.unshift({ kind: 'job_config', file: configPath, format: 'md', reused: false });
-
-  const manifest = {
-    schemaVersion: 1,
-    jobId,
-    createdAt: prepared.createdAt,
-    exportedAt,
-    input,
-    sourceLang,
-    targetLang,
-    subtitleSource: prepared.subtitleSource,
-    burnMode,
-    encoder: burnMode === 'hard' ? encoder : null,
-    style: burnMode === 'hard' ? { preset: options.stylePreset ?? 'landscape', ...style } : null,
-    reviewMode: prepared.reviewMode,
-    keepAlive: prepared.keepAlive,
-    asrPersistent: Boolean(options.asrPersistent),
-    asrGapFill: options.asrGapFill !== false,
-    glossary: prepared.glossary ?? [],
-    configFile: 'export/00_翻译配置.md',
-    timings,
-    models: {
-      draft: prepared.draftProfile?.model ?? null,
-      draftProfile: prepared.draftProfile?.id ?? null,
-      review: prepared.reviewProfile?.model ?? null,
-      reviewProfile: prepared.reviewProfile?.id ?? null,
-      reviewRequested: prepared.requestedReview,
-    },
-    asr: prepared.asr,
-    warnings: prepared.warnings ?? [],
-    artifacts: artifacts.map((a) => ({
-      ...a,
-      file: path.relative(jobDir, a.file).replace(/\\/g, '/'),
-      ...(a.subtitleFile
-        ? { subtitleFile: path.relative(jobDir, a.subtitleFile).replace(/\\/g, '/') }
-        : {}),
-    })),
-    translation: {
-      ...(prepared.translationSummary ?? {}),
-      total: summary.total,
-      withFlags: summary.flagged,
-      flagCounts: summary.flagCounts,
-      fallback: summary.fallback,
-      edited: summary.edited,
-      empty: summary.empty,
-      layout: prepared.layoutSummary,
-    },
-    calibration: {
-      revision: 1,
-      edited: diff.edited,
-      timeAdjusted: diff.timeAdjusted,
-      added: diff.added,
-      removed: diff.removed,
-      empty: summary.empty,
-      flagged: summary.flagged,
+    timings.exportMs = Date.now() - started;
+    const exportedAt = new Date().toISOString();
+    const elapsedMs = Number(prepared.elapsedMs ?? 0) + timings.exportMs;
+    const configPath = path.join(exportDir, '00_翻译配置.md');
+    const configText = buildConfigMarkdown({
+      prepared,
+      calibration: diff,
+      summary,
+      artifacts,
+      timings,
+      elapsedMs,
       exportedAt,
-      draft: 'work/translation.json',
-      machineDraft: 'work/translation.machine.json',
-    },
-    elapsedMs,
-  };
-  fs.writeFileSync(path.join(exportDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
-  progress('export', { percent: 100, message: 'done' });
-  return {
-    jobId,
-    jobDir,
-    workDir: work,
-    exportDir,
-    manifest,
-    artifacts,
-    translation: manifest.translation,
-    calibration: manifest.calibration,
-  };
+      style: burnMode === 'hard' ? style : null,
+      encoder,
+    });
+    fs.writeFileSync(stagedPath(configPath), configText, 'utf8');
+    artifacts.unshift({ kind: 'job_config', file: configPath, format: 'md', reused: false });
+
+    const manifest = {
+      schemaVersion: 1,
+      jobId,
+      createdAt: prepared.createdAt,
+      exportedAt,
+      input,
+      sourceLang,
+      targetLang,
+      subtitleSource: prepared.subtitleSource,
+      burnMode,
+      encoder: burnMode === 'hard' ? encoder : null,
+      style: burnMode === 'hard' ? { preset: options.stylePreset ?? 'landscape', ...style } : null,
+      reviewMode: prepared.reviewMode,
+      keepAlive: prepared.keepAlive,
+      asrPersistent: Boolean(options.asrPersistent),
+      asrGapFill: options.asrGapFill !== false,
+      glossary: prepared.glossary ?? [],
+      configFile: 'export/00_翻译配置.md',
+      timings,
+      models: {
+        draft: prepared.draftProfile?.model ?? null,
+        draftProfile: prepared.draftProfile?.id ?? null,
+        review: prepared.reviewProfile?.model ?? null,
+        reviewProfile: prepared.reviewProfile?.id ?? null,
+        reviewRequested: prepared.requestedReview,
+      },
+      asr: prepared.asr,
+      warnings: prepared.warnings ?? [],
+      artifacts: artifacts.map((a) => ({
+        ...a,
+        file: path.relative(jobDir, a.file).replace(/\\/g, '/'),
+        ...(a.subtitleFile
+          ? { subtitleFile: path.relative(jobDir, a.subtitleFile).replace(/\\/g, '/') }
+          : {}),
+      })),
+      translation: {
+        ...(prepared.translationSummary ?? {}),
+        total: summary.total,
+        withFlags: summary.flagged,
+        flagCounts: summary.flagCounts,
+        fallback: summary.fallback,
+        edited: summary.edited,
+        empty: summary.empty,
+        layout: prepared.layoutSummary,
+      },
+      calibration: {
+        revision: 1,
+        edited: diff.edited,
+        timeAdjusted: diff.timeAdjusted,
+        added: diff.added,
+        removed: diff.removed,
+        empty: summary.empty,
+        flagged: summary.flagged,
+        exportedAt,
+        draft: 'work/translation.json',
+        machineDraft: 'work/translation.machine.json',
+      },
+      elapsedMs,
+    };
+    fs.writeFileSync(stagedPath(path.join(exportDir, 'manifest.json')), JSON.stringify(manifest, null, 2), 'utf8');
+
+    // Swap only after every artifact + manifest is complete. If Windows refuses
+    // the swap (a player holds the old export), publishExportStaging keeps the
+    // staged result and throws an error the UI can show as actionable text.
+    publishExportStaging(stagingDir, exportDir);
+    published = true;
+    progress('export', { percent: 100, message: 'done' });
+    return {
+      jobId,
+      jobDir,
+      workDir: work,
+      exportDir,
+      manifest,
+      artifacts,
+      translation: manifest.translation,
+      calibration: manifest.calibration,
+    };
+  } catch (err) {
+    if (!published && !err?.keepExportStaging) {
+      try {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup; the previous export folder is still untouched.
+      }
+    }
+    throw err;
+  }
 }
 
 /**

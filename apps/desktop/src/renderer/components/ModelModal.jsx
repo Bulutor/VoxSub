@@ -176,7 +176,7 @@ export default function ModelModal({
       >
         <div className="model-card-main">
           <div className="model-card-top">
-            <span className="model-name">{model.label}</span>
+            <span className="model-name">{model.label}{model.recommendedAsr ? t('model.recommendedTag') : ''}</span>
             {model.backend === 'qwen3-asr' && (
               <span className="model-badge accent">{t('model.qwenBadge')}</span>
             )}

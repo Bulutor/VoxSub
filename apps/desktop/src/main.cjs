@@ -1,14 +1,18 @@
-const { app, BrowserWindow, dialog, ipcMain, shell, protocol, net } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, protocol, clipboard, net } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
+const { Readable } = require('node:stream');
 const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
+const runtimeLayout = require('./runtime-layout.cjs');
 
 const execFileAsync = promisify(execFile);
 
 const WORKSPACE = path.resolve(__dirname, '../../..');
 const PACKAGED = app.isPackaged;
+const INSTALL_DIR = PACKAGED ? path.dirname(process.execPath) : WORKSPACE;
 
 function chooseDataDir() {
   if (process.env.VOXSUB_DATA_DIR) return process.env.VOXSUB_DATA_DIR;
@@ -38,9 +42,75 @@ function chooseDataDir() {
 }
 
 const APP_DATA = PACKAGED ? chooseDataDir() : WORKSPACE;
-const JOBS_DIR = process.env.VOXSUB_JOBS_DIR || path.join(APP_DATA, 'jobs');
+
+// Tools and models are kept beside the executable (or in the repo for dev
+// runs). The app configures its own child-process environment; nothing is
+// written to the user's or machine's persistent environment variables.
+const RUNTIME = runtimeLayout.resolveRuntimeDirs({
+  packaged: PACKAGED,
+  installDir: INSTALL_DIR,
+  workspace: WORKSPACE,
+  appData: APP_DATA,
+});
+const TOOLS_DIR = RUNTIME.toolsDir;
+const MODELS_DIR = RUNTIME.modelsDir;
+for (const [key, value] of Object.entries(runtimeLayout.runtimeEnvDefaults(RUNTIME))) {
+  if (!process.env[key]) process.env[key] = value;
+}
+{
+  const toolBin = path.join(TOOLS_DIR, 'ollama');
+  const parts = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  if (!parts.includes(toolBin)) process.env.PATH = [toolBin, ...parts].join(path.delimiter);
+}
+
+const DEFAULT_OUTPUT_DIR = process.env.VOXSUB_JOBS_DIR
+  || (PACKAGED ? path.join(RUNTIME.base, 'output') : path.join(WORKSPACE, '.voxsub-data', 'output'));
+const LEGACY_JOBS_DIR = process.env.VOXSUB_JOBS_DIR || path.join(APP_DATA, 'jobs');
+const SETTINGS_FILE = path.join(APP_DATA, 'settings.json');
 const LOG_DIR = path.join(APP_DATA, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'main.log');
+const THUMBNAIL_DIR = PACKAGED
+  ? path.join(APP_DATA, 'video-thumbnails')
+  : path.join(APP_DATA, '.voxsub-data', 'video-thumbnails');
+
+function readSettings() {
+  let raw = {};
+  try {
+    raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+  } catch {
+    // A missing or corrupted file simply means "use defaults".
+  }
+  return runtimeLayout.normalizeSettings(raw, { defaultOutputDir: DEFAULT_OUTPUT_DIR });
+}
+
+let settings = readSettings();
+
+function currentOutputDir() {
+  return settings.outputDir || DEFAULT_OUTPUT_DIR;
+}
+
+function saveSettings() {
+  try {
+    fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
+    const tmp = `${SETTINGS_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({
+      version: 1,
+      outputDir: settings.outputDir,
+      outputDirHistory: settings.outputDirHistory,
+    }, null, 2), 'utf8');
+    fs.renameSync(tmp, SETTINGS_FILE);
+    return true;
+  } catch (err) {
+    logLine('settings save failed', err?.message || String(err));
+    return false;
+  }
+}
+
+/** Every root a queued job may have used; old jobs stay reachable after a move. */
+function jobRootHistory() {
+  const roots = [currentOutputDir(), LEGACY_JOBS_DIR, DEFAULT_OUTPUT_DIR, ...settings.outputDirHistory];
+  return [...new Set(roots.filter(Boolean).map((item) => path.resolve(item)))];
+}
 
 function logLine(...parts) {
   const line = `${new Date().toISOString()} ${parts.join(' ')}\n`;
@@ -66,8 +136,13 @@ process.on('unhandledRejection', (err) => {
 logLine('module loaded');
 const PRELOAD = path.join(__dirname, 'preload.cjs');
 const DIST_INDEX = path.join(__dirname, '..', 'dist', 'index.html');
+const APP_ICON = PACKAGED ? path.join(process.resourcesPath, 'icon.ico') : path.join(__dirname, '..', 'build', 'icon.ico');
 const DEV_URL = process.env.VOXSUB_DEV_URL || '';
-const LOCALE = ['zh', 'en', 'th'].includes(process.env.VOXSUB_LOCALE) ? process.env.VOXSUB_LOCALE : 'zh';
+// Only an explicit VOXSUB_LOCALE overrides the renderer's saved/system language.
+// The desktop shell used to always append lng=zh, which made the user's saved
+// language choice disappear on every restart.
+const LOCALE_OVERRIDE = ['zh', 'en', 'th'].includes(process.env.VOXSUB_LOCALE) ? process.env.VOXSUB_LOCALE : '';
+const LOCALE = LOCALE_OVERRIDE || 'zh';
 const SHOT_PATH = process.env.VOXSUB_SCREENSHOT_PATH
   || path.join(__dirname, '..', `screenshot-${LOCALE}.png`);
 const QUEUE_ENTRY = PACKAGED
@@ -81,7 +156,10 @@ const ASR_ENTRY = PACKAGED
   : '../../../packages/translator-core/src/asr.mjs';
 const OLLAMA_BASE = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
 const OLLAMA_DOWNLOAD_PAGE = 'https://ollama.com/download';
-const OLLAMA_INSTALLER_URL = 'https://ollama.com/download/OllamaSetup.exe';
+const OLLAMA_PORTABLE_DIR = path.join(TOOLS_DIR, 'ollama');
+const OLLAMA_PORTABLE_ZIP = 'ollama-windows-amd64.zip';
+const OLLAMA_PORTABLE_URL = process.env.VOXSUB_OLLAMA_ZIP_URL
+  || `https://github.com/ollama/ollama/releases/latest/download/${OLLAMA_PORTABLE_ZIP}`;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -173,6 +251,7 @@ async function readOllamaFromRegistry() {
 async function findOllamaExe() {
   const candidates = [
     process.env.OLLAMA_EXE,
+    path.join(OLLAMA_PORTABLE_DIR, 'ollama.exe'),
     process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Ollama', 'ollama.exe'),
     process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Ollama', 'ollama.exe'),
     process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Ollama', 'ollama.exe'),
@@ -208,6 +287,39 @@ async function waitForOllama(timeoutMs = 30_000) {
   return { online: false };
 }
 
+/**
+ * Windows: a detached console program gets its own visible console window
+ * (the flash users reported), and a non-detached child is killed together with
+ * VoxSub's job. A hidden PowerShell Start-Process gives Ollama its own process
+ * with no console window at all, so the server keeps running in the background.
+ */
+function launchHiddenDetached(exe, args, env) {
+  if (process.platform !== 'win32') {
+    const child = spawn(exe, args, { detached: true, stdio: 'ignore', env });
+    child.on('error', (err) => logLine('background launch error', err?.message || String(err)));
+    child.unref();
+    return child;
+  }
+  const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
+  const script = args.length
+    ? `Start-Process -FilePath ${quote(exe)} -ArgumentList ${args.map(quote).join(', ')} -WindowStyle Hidden`
+    : `Start-Process -FilePath ${quote(exe)} -WindowStyle Hidden`;
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const bundledPowerShell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const powerShell = fs.existsSync(bundledPowerShell) ? bundledPowerShell : 'powershell.exe';
+  const launcher = spawn(powerShell, [
+    '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script,
+  ], {
+    windowsHide: true,
+    stdio: 'ignore',
+    env,
+  });
+  launcher.on('error', (err) => logLine('ollama hidden launcher error', err?.message || String(err)));
+  launcher.on('exit', (code) => logLine('ollama hidden launcher exit', code));
+  logLine('ollama hidden launcher started', launcher.pid);
+  return launcher;
+}
+
 async function startOllama(exe) {
   sendOllamaProgress({ phase: 'starting', exe });
   try {
@@ -216,20 +328,8 @@ async function startOllama(exe) {
       // `ollama serve` expects host:port, not a URL with a scheme.
       env.OLLAMA_HOST = OLLAMA_BASE.replace(/^https?:\/\//, '').replace(/\/$/, '');
     }
-    const child = spawn(exe, ['serve'], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env,
-    });
-    child.on('error', (err) => {
-      logLine('ollama serve spawn error', err?.message || String(err));
-    });
-    child.on('exit', (code, signal) => {
-      logLine('ollama serve exit', code, signal);
-    });
-    logLine('ollama serve spawned', child.pid, exe, env.OLLAMA_HOST || '(default)');
-    child.unref();
+    const launcher = launchHiddenDetached(exe, ['serve'], env);
+    logLine('ollama serve requested', launcher.pid, exe, env.OLLAMA_HOST || '(default)');
   } catch (err) {
     return { ok: false, error: String(err?.message || err), exe };
   }
@@ -243,10 +343,13 @@ async function startOllama(exe) {
 async function downloadFile(url, dest, onProgress) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30 * 60 * 1000);
+  const timer = setTimeout(() => controller.abort(), 90 * 60 * 1000);
   let file = null;
   try {
-    const res = await fetch(url, { redirect: 'follow', signal: controller.signal });
+    // Electron's network stack uses the Windows certificate store (unlike
+    // Node's bundled CAs), so official downloads also work behind a managed
+    // root certificate.
+    const res = await net.fetch(url, { redirect: 'follow', signal: controller.signal });
     if (!res.ok) throw new Error(`下载失败：HTTP ${res.status}`);
     if (!res.body) throw new Error('下载失败：响应为空');
     const total = Number(res.headers.get('content-length')) || 0;
@@ -292,7 +395,7 @@ async function ollamaStatus() {
     exe: exe || null,
     installed: Boolean(exe),
     downloadUrl: OLLAMA_DOWNLOAD_PAGE,
-    installer: path.join(APP_DATA, 'ollama', 'OllamaSetup.exe'),
+    portableDir: OLLAMA_PORTABLE_DIR,
   };
 }
 
@@ -305,59 +408,13 @@ async function ensureOllama() {
   }
   const exe = await findOllamaExe();
   if (exe) return startOllama(exe);
-
-  const installerPath = path.join(APP_DATA, 'ollama', 'OllamaSetup.exe');
-  let installer = installerPath;
-  try {
-    if (!fs.existsSync(installerPath) || fs.statSync(installerPath).size < 20 * 1024 * 1024) {
-      sendOllamaProgress({ phase: 'download', percent: 0 });
-      installer = await downloadFile(OLLAMA_INSTALLER_URL, installerPath, (progress) => {
-        sendOllamaProgress({ phase: 'download', ...progress });
-      });
-    }
-  } catch (err) {
-    return {
-      ok: false,
-      needsInstall: true,
-      error: String(err?.message || err),
-      downloadUrl: OLLAMA_DOWNLOAD_PAGE,
-    };
-  }
-
-  sendOllamaProgress({ phase: 'install' });
-  const openError = await shell.openPath(installer);
-  if (openError) {
-    return {
-      ok: false,
-      needsInstall: true,
-      error: openError,
-      installer,
-      downloadUrl: OLLAMA_DOWNLOAD_PAGE,
-    };
-  }
-
-  const deadline = Date.now() + 10 * 60 * 1000;
-  while (Date.now() < deadline) {
-    await sleep(2000);
-    const status = await pingOllama(1500);
-    if (status.online) {
-      const found = await findOllamaExe();
-      return {
-        ok: true,
-        online: true,
-        started: true,
-        installed: true,
-        exe: found || null,
-        version: status.version ?? null,
-      };
-    }
-  }
+  // Installing is a user-consented step in 设置 → 运行环境, where the download
+  // URL and destination are shown before anything is fetched.
   return {
     ok: false,
     needsInstall: true,
-    installerOpened: true,
-    installer,
-    error: '安装器已打开，请完成安装后点击重试',
+    setupRequired: true,
+    error: 'Ollama 尚未安装，请在设置 → 运行环境中确认下载。',
     downloadUrl: OLLAMA_DOWNLOAD_PAGE,
   };
 }
@@ -415,7 +472,9 @@ app.disableHardwareAcceleration();
 app.setPath('userData', PACKAGED ? path.join(APP_DATA, 'electron') : path.join(WORKSPACE, '.electron-user-data'));
 app.setPath('sessionData', PACKAGED ? path.join(APP_DATA, 'electron-session') : path.join(WORKSPACE, '.electron-session-data'));
 
-const ALLOWED_ROOTS = [WORKSPACE, APP_DATA, JOBS_DIR];
+function appFileRoots() {
+  return [...new Set([WORKSPACE, APP_DATA, ...jobRootHistory()].map((root) => path.resolve(root)))];
+}
 
 // Source videos usually live outside the app roots; allow only paths that
 // belong to a known job so the calibration editor can stream the original.
@@ -431,12 +490,137 @@ function rememberJobInput(input) {
 
 function allowedFile(target, { allowJobInputs = false } = {}) {
   const resolved = path.resolve(String(target));
-  const ok = ALLOWED_ROOTS.some((root) => {
+  const ok = appFileRoots().some((root) => {
     const prefix = root.endsWith(path.sep) ? root : root + path.sep;
     return resolved.startsWith(prefix);
   }) || (allowJobInputs && JOB_INPUTS.has(resolved));
   if (!ok) throw new Error('path outside app roots');
   return resolved;
+}
+
+const MEDIA_MIME = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.ts': 'video/mp2t',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
+
+function parseByteRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(String(header || '').trim());
+  if (!match || (!match[1] && !match[2])) return null;
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] === '' ? size - 1 : Math.min(Number(match[2]), size - 1);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= size) {
+    return null;
+  }
+  return { start, end };
+}
+
+// HTMLVideoElement can only seek inside ranges reported as seekable. A plain
+// file response advertises no byte ranges, so Chromium snaps seeks back to 0.
+function mediaFileResponse(file, stat, request) {
+  const type = MEDIA_MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const baseHeaders = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  if (!stat.size) return new Response(null, { status: 200, headers: { ...baseHeaders, 'Content-Length': '0' } });
+  const rangeHeader = request.headers.get('range');
+  const range = rangeHeader ? parseByteRange(rangeHeader, stat.size) : null;
+  if (rangeHeader && !range) {
+    return new Response(null, { status: 416, headers: { ...baseHeaders, 'Content-Range': `bytes */${stat.size}` } });
+  }
+  const start = range ? range.start : 0;
+  const end = range ? range.end : stat.size - 1;
+  const headers = { ...baseHeaders, 'Content-Length': String(end - start + 1) };
+  if (range) headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
+  const body = request.method === 'HEAD'
+    ? null
+    : Readable.toWeb(fs.createReadStream(file, { start, end }));
+  return new Response(body, { status: range ? 206 : 200, headers });
+}
+
+const THUMBNAIL_VERSION = 1;
+const THUMBNAIL_CONCURRENCY = 6;
+const thumbnailBuilds = new Map();
+
+function ffmpegExecutable() {
+  if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
+  const bundled = path.join(WORKSPACE, 'apps', 'desktop', 'resources', 'ffmpeg', 'ffmpeg.exe');
+  return fs.existsSync(bundled) ? bundled : 'ffmpeg';
+}
+
+function thumbnailCount(durationMs) {
+  return Math.min(96, Math.max(24, Math.round(durationMs / 4000)));
+}
+
+async function clearDirectory(dir) {
+  let entries = [];
+  try { entries = await fs.promises.readdir(dir); } catch { return; }
+  await Promise.all(entries.map((name) => fs.promises.rm(path.join(dir, name), { recursive: true, force: true })));
+}
+
+async function readThumbnailCache(dir, count) {
+  try {
+    const manifest = JSON.parse(await fs.promises.readFile(path.join(dir, 'manifest.json'), 'utf8'));
+    if (manifest?.version !== THUMBNAIL_VERSION || manifest.count !== count) return null;
+    if (!Array.isArray(manifest.frames) || manifest.frames.length !== count) return null;
+    await Promise.all(manifest.frames.map((name) => fs.promises.access(path.join(dir, name))));
+    return manifest.frames.map((name) => path.join(dir, name));
+  } catch {
+    return null;
+  }
+}
+
+async function buildThumbnailFrames(source, durationMs, dir, count) {
+  await fs.promises.mkdir(dir, { recursive: true });
+  await clearDirectory(dir);
+  const binary = ffmpegExecutable();
+  const filter = 'scale=192:108:force_original_aspect_ratio=decrease,pad=192:108:(ow-iw)/2:(oh-ih)/2';
+  const frames = [];
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < count) {
+      const index = next;
+      next += 1;
+      const at = ((index + 0.5) * durationMs) / 1000 / count;
+      const out = path.join(dir, `frame-${String(index + 1).padStart(3, '0')}.jpg`);
+      try {
+        await execFileAsync(binary, [
+          '-hide_banner', '-loglevel', 'error', '-y',
+          '-ss', at.toFixed(3), '-i', source,
+          '-frames:v', '1', '-vf', filter, '-q:v', '5', out,
+        ], { windowsHide: true, timeout: 30000 });
+        frames[index] = out;
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(THUMBNAIL_CONCURRENCY, count) }, worker));
+  const rejection = settled.find((item) => item.status === 'rejected');
+  if (rejection) {
+    await clearDirectory(dir);
+    throw rejection.reason;
+  }
+  const manifest = { version: THUMBNAIL_VERSION, count, frames: frames.map((file) => path.basename(file)) };
+  await fs.promises.writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest), 'utf8');
+  return frames;
 }
 
 function ollamaModelRoots() {
@@ -664,22 +848,16 @@ const QWEN_ASR_ID = 'qwen3-asr-1.7b';
 const ASR_MODELS = [
   { id: 'small', label: 'small', speed: 'fast', backend: 'faster-whisper' },
   { id: 'medium', label: 'medium', speed: 'balanced', backend: 'faster-whisper' },
-  { id: 'large-v3', label: 'large-v3', speed: 'quality', backend: 'faster-whisper' },
+  { id: 'large-v3', label: 'large-v3', speed: 'quality', backend: 'faster-whisper', recommendedAsr: true },
   { id: QWEN_ASR_ID, label: 'Qwen3-ASR 1.7B', speed: 'qwen-quality', backend: 'qwen3-asr' },
 ];
 
 function asrModelDir() {
-  return process.env.VOXSUB_ASR_MODEL_DIR
-    || (PACKAGED
-      ? path.join(APP_DATA, 'models', 'faster-whisper')
-      : path.join(WORKSPACE, 'models', 'faster-whisper'));
+  return process.env.VOXSUB_ASR_MODEL_DIR || path.join(MODELS_DIR, 'faster-whisper');
 }
 
 function qwenAsrDir() {
-  return process.env.VOXSUB_QWEN_ASR_MODEL_DIR
-    || (PACKAGED
-      ? path.join(APP_DATA, 'models', 'qwen3-asr-1.7b')
-      : path.join(WORKSPACE, 'models', 'qwen3-asr-1.7b'));
+  return process.env.VOXSUB_QWEN_ASR_MODEL_DIR || path.join(MODELS_DIR, 'qwen3-asr-1.7b');
 }
 
 function qwenAsrPython() {
@@ -939,19 +1117,286 @@ async function listTranslationModels() {
   };
 }
 
+function sendSetupProgress(payload) {
+  try {
+    if (win && !win.isDestroyed()) win.webContents.send('setup:progress', payload);
+  } catch {
+    // The window may be closing; progress is best-effort.
+  }
+}
+
+function ollamaPageUrl(tag) {
+  return `https://ollama.com/${tag.includes('/') ? tag : `library/${tag}`}`;
+}
+
+function hfEndpoint() {
+  return String(process.env.HF_ENDPOINT || 'https://hf-mirror.com').replace(/\/+$/, '');
+}
+
+function setupEnvironment() {
+  return [
+    { name: 'OLLAMA_MODELS', value: process.env.OLLAMA_MODELS || '' },
+    { name: 'VOXSUB_ASR_MODEL_DIR', value: asrModelDir() },
+    { name: 'VOXSUB_QWEN_ASR_MODEL_DIR', value: qwenAsrDir() },
+    { name: 'HF_HOME', value: process.env.HF_HOME || '' },
+    { name: 'PATH', value: `+ ${path.join(TOOLS_DIR, 'ollama')}` },
+  ];
+}
+
+async function setupPlan() {
+  const [status, asrModels, config] = await Promise.all([ollamaStatus(), listAsrModels(), loadCoreConfig()]);
+  let tags = [];
+  try {
+    const data = await fetchJson(`${OLLAMA_BASE}/api/tags`, 3000);
+    tags = Array.isArray(data.models) ? data.models : [];
+  } catch {
+    // Ollama is offline; the tagged models below will show as not ready.
+  }
+  const installedTags = new Set(tags.map((item) => item.name));
+  const components = [];
+
+  components.push({
+    id: 'runtime:ollama',
+    kind: 'runtime',
+    name: 'ollama',
+    label: 'Ollama 运行时',
+    installed: Boolean(status.installed),
+    online: Boolean(status.online),
+    url: OLLAMA_PORTABLE_URL,
+    target: OLLAMA_PORTABLE_DIR,
+    selected: !status.installed,
+  });
+
+  const draftId = config.DEFAULT_DRAFT_MODEL;
+  for (const profile of Object.values(config.MODELS)) {
+    // While Ollama is online only the tags it serves count; a leftover file in
+    // another store must not make the wizard claim the model is usable.
+    const installed = installedTags.has(profile.model)
+      || (!status.online && Boolean(findModelStore(profile.model)));
+    const recommended = profile.id === draftId || profile.id === 'hy-mt-7b';
+    components.push({
+      id: `ollama:${profile.model}`,
+      kind: 'ollama',
+      name: profile.model,
+      label: profile.label,
+      recommended: profile.id === draftId ? 'draft' : (profile.id === 'hy-mt-7b' ? 'review' : ''),
+      installed,
+      url: ollamaPageUrl(profile.model),
+      target: process.env.OLLAMA_MODELS || path.join(MODELS_DIR, 'ollama'),
+      selected: !installed && recommended,
+    });
+  }
+
+  for (const model of asrModels) {
+    if (model.backend !== 'faster-whisper') continue;
+    components.push({
+      id: `asr:${model.id}`,
+      kind: 'asr',
+      name: model.id,
+      label: `Faster-Whisper ${model.id}`,
+      recommended: model.id === config.DEFAULT_ASR_MODEL ? 'asr' : '',
+      installed: Boolean(model.downloaded),
+      url: `${hfEndpoint()}/Systran/faster-whisper-${model.id}`,
+      target: asrModelDir(),
+      selected: !model.downloaded && model.id === config.DEFAULT_ASR_MODEL,
+    });
+  }
+
+  return {
+    ok: true,
+    components,
+    environment: setupEnvironment(),
+    ready: components.filter((item) => item.selected).length === 0,
+    ollama: {
+      online: Boolean(status.online),
+      installed: Boolean(status.installed),
+      version: status.version ?? null,
+      exe: status.exe || null,
+      host: OLLAMA_BASE,
+    },
+    dirs: {
+      installDir: INSTALL_DIR,
+      runtimeBase: RUNTIME.base,
+      runtimeFallback: RUNTIME.fallback,
+      toolsDir: TOOLS_DIR,
+      modelsDir: MODELS_DIR,
+    },
+  };
+}
+
+function findFileRecursive(dir, fileName, depth = 3) {
+  if (depth < 0) return null;
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.toLowerCase() === fileName.toLowerCase()) {
+      return path.join(dir, entry.name);
+    }
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const found = findFileRecursive(path.join(dir, entry.name), fileName, depth - 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Download the official portable Ollama zip into <tools>/ollama (no installer window). */
+async function installOllamaPortable(onProgress) {
+  const exe = path.join(OLLAMA_PORTABLE_DIR, 'ollama.exe');
+  if (fs.existsSync(exe)) return exe;
+  const downloads = path.join(TOOLS_DIR, '.downloads');
+  fs.mkdirSync(downloads, { recursive: true });
+  const zip = path.join(downloads, OLLAMA_PORTABLE_ZIP);
+  if (!fs.existsSync(zip) || fs.statSync(zip).size < 1024 * 1024) {
+    await downloadFile(OLLAMA_PORTABLE_URL, zip, (progress) => onProgress?.({ stage: 'download', ...progress }));
+  }
+  const tmp = path.join(TOOLS_DIR, `.ollama-extract-${process.pid}-${Date.now()}`);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.mkdirSync(tmp, { recursive: true });
+  try {
+    onProgress?.({ stage: 'extract', percent: null });
+    await execFileAsync('tar.exe', ['-xf', zip, '-C', tmp], {
+      windowsHide: true,
+      timeout: 10 * 60 * 1000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const found = findFileRecursive(tmp, 'ollama.exe');
+    if (!found) throw new Error('Ollama 便携包中未找到 ollama.exe');
+    const extractedRoot = path.dirname(found);
+    fs.rmSync(OLLAMA_PORTABLE_DIR, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(OLLAMA_PORTABLE_DIR), { recursive: true });
+    fs.renameSync(extractedRoot, OLLAMA_PORTABLE_DIR);
+    if (!fs.existsSync(exe)) throw new Error('Ollama 解压后缺少 ollama.exe');
+    fs.rmSync(zip, { force: true });
+    return exe;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function pullOllamaModel(name, onProgress) {
+  const res = await fetch(`${OLLAMA_BASE}/api/pull`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, stream: true }),
+  });
+  if (!res.ok || !res.body) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`模型拉取失败：HTTP ${res.status} ${detail.slice(0, 300)}`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newline = buffer.indexOf('\n');
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf('\n');
+      if (!line) continue;
+      let data;
+      try { data = JSON.parse(line); } catch { continue; }
+      if (data.error) throw new Error(String(data.error));
+      if (data.status) {
+        onProgress?.({
+          status: data.status,
+          percent: data.total ? Math.min(100, Math.round((Number(data.completed) / Number(data.total)) * 100)) : null,
+        });
+      }
+    }
+  }
+}
+
+async function ensureOllamaRunning() {
+  const ping = await pingOllama(1500);
+  if (ping.online) return true;
+  const exe = await findOllamaExe();
+  if (!exe) return false;
+  const result = await startOllama(exe);
+  return Boolean(result.ok);
+}
+
+async function setupRun(payload) {
+  if (!payload?.consent) {
+    return { ok: false, error: '请先查看下载地址和保存位置并勾选确认。' };
+  }
+  const ids = Array.isArray(payload.ids) ? [...new Set(payload.ids.map(String))] : [];
+  if (!ids.length) return { ok: false, error: '没有选择任何组件。' };
+  const plan = await setupPlan();
+  const byId = new Map(plan.components.map((item) => [item.id, item]));
+  const completed = [];
+  const send = (event) => sendSetupProgress(event);
+  try {
+    for (const id of ids) {
+      const component = byId.get(id);
+      if (!component) throw new Error(`未知组件：${id}`);
+      if (component.installed) {
+        completed.push(id);
+        continue;
+      }
+      if (component.kind === 'runtime') {
+        send({ phase: 'runtime', itemId: id, stage: 'download', percent: 0 });
+        const exe = await installOllamaPortable((progress) => send({ phase: 'runtime', itemId: id, ...progress }));
+        send({ phase: 'runtime', itemId: id, stage: 'starting', percent: 100 });
+        const started = await startOllama(exe);
+        if (!started.ok) throw new Error(started.error || 'Ollama 启动失败');
+        completed.push(id);
+      } else if (component.kind === 'ollama') {
+        if (!(await ensureOllamaRunning())) throw new Error('Ollama 运行时未就绪，请先选择并安装 Ollama 运行时。');
+        send({ phase: 'model', itemId: id, status: 'pulling', percent: 0, name: component.name });
+        await pullOllamaModel(component.name, (progress) => send({ phase: 'model', itemId: id, ...progress }));
+        send({ phase: 'model', itemId: id, status: 'success', percent: 100, name: component.name });
+        completed.push(id);
+      } else if (component.kind === 'asr') {
+        send({ phase: 'asr', itemId: id, status: 'pulling', percent: null, name: component.name });
+        await downloadAsrModel(component.name);
+        send({ phase: 'asr', itemId: id, status: 'success', percent: 100, name: component.name });
+        completed.push(id);
+      }
+    }
+    send({ phase: 'done', completed });
+    return { ok: true, completed, plan: await setupPlan() };
+  } catch (err) {
+    const message = String(err?.message || err);
+    send({ phase: 'error', itemId: null, error: message });
+    return {
+      ok: false,
+      completed,
+      error: message,
+      plan: await setupPlan().catch(() => null),
+    };
+  }
+}
+
 function appInfo() {
   const roots = ollamaModelRoots();
   return {
-    jobsDir: JOBS_DIR,
+    jobsDir: currentOutputDir(),
+    outputDir: currentOutputDir(),
+    defaultOutputDir: DEFAULT_OUTPUT_DIR,
+    legacyJobsDir: LEGACY_JOBS_DIR,
+    outputDirHistory: jobRootHistory(),
+    isDefaultOutput: currentOutputDir() === path.resolve(DEFAULT_OUTPUT_DIR),
     version: app.getVersion(),
     dataDir: APP_DATA,
+    installDir: INSTALL_DIR,
+    runtimeBase: RUNTIME.base,
+    runtimeFallback: RUNTIME.fallback,
+    toolsDir: TOOLS_DIR,
+    modelsDir: MODELS_DIR,
+    ollamaModelsDir: process.env.OLLAMA_MODELS || path.join(MODELS_DIR, 'ollama'),
     asrModelDir: asrModelDir(),
     qwenAsrDir: qwenAsrDir(),
     qwenAsrPython: qwenAsrPython(),
     qwenAsrReady: fs.existsSync(qwenAsrPython()) && fs.existsSync(qwenAsrWorker()),
     ollamaHost: OLLAMA_BASE,
-    ollamaModelsDir: roots[0] || null,
+    ollamaNativeModelsDir: roots[0] || null,
     ollamaModelDirs: roots,
+    openSetupOnLaunch: Boolean(process.env.VOXSUB_OPEN_SETUP),
   };
 }
 
@@ -959,6 +1404,19 @@ let win = null;
 let queue = null;
 let queueInit = null;
 let queueCore = null;
+let closeConfirmed = false;
+let closePending = false;
+let closeTimer = null;
+
+function closeWindowNow() {
+  if (closeTimer) {
+    clearTimeout(closeTimer);
+    closeTimer = null;
+  }
+  closePending = false;
+  closeConfirmed = true;
+  if (win && !win.isDestroyed()) win.close();
+}
 
 async function loadQueueCore() {
   if (!queueCore) queueCore = await import(QUEUE_ENTRY);
@@ -971,8 +1429,11 @@ async function initQueue() {
     queueInit = loadQueueCore().then(({ JobQueue, prepareJob, exportJob }) => {
       queue = new JobQueue({
         concurrency: 1,
-        persistPath: path.join(JOBS_DIR, 'queue.json'),
-        jobsDir: JOBS_DIR,
+        // The queue file stays in app data so renaming the output directory
+        // never hides existing jobs. Each job remembers its own jobDir/outRoot.
+        persistPath: path.join(LEGACY_JOBS_DIR, 'queue.json'),
+        jobsDir: LEGACY_JOBS_DIR,
+        allowedRoots: jobRootHistory,
         runner: (options, ctx) => prepareJob(options, ctx),
         exporter: (jobDir, ctx) => exportJob(jobDir, ctx),
       });
@@ -991,6 +1452,8 @@ async function initQueue() {
 function createWindow() {
   const width = Number(process.env.VOXSUB_WINDOW_WIDTH) || 1180;
   const height = Number(process.env.VOXSUB_WINDOW_HEIGHT) || 760;
+  closeConfirmed = false;
+  closePending = false;
   win = new BrowserWindow({
     width,
     height,
@@ -998,12 +1461,44 @@ function createWindow() {
     minHeight: 620,
     backgroundColor: '#0A0E14',
     title: 'VoxSub',
+    icon: APP_ICON,
+    autoHideMenuBar: true,
     webPreferences: {
       preload: PRELOAD,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
     },
+  });
+  // Electron installs a default English File / Edit / View / Window menu on
+  // Windows. VoxSub has its own in-app controls, so remove the native menu
+  // entirely (and keep the menu bar hidden if Windows re-attaches one).
+  win.setMenuBarVisibility(false);
+  // Give the renderer a chance to flush an in-progress subtitle edit before
+  // the window goes away. The renderer acknowledges via app:close-response;
+  // a timeout guarantees a crashed/unresponsive renderer can never trap the app.
+  win.on('close', (event) => {
+    if (closeConfirmed) return;
+    event.preventDefault();
+    if (closePending) return;
+    closePending = true;
+    try {
+      win.webContents.send('app:before-close');
+    } catch {
+      closeWindowNow();
+      return;
+    }
+    closeTimer = setTimeout(() => {
+      logLine('close flush timed out; closing window');
+      closeWindowNow();
+    }, 8000);
+    closeTimer.unref?.();
+  });
+  win.on('closed', () => {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -1015,13 +1510,13 @@ function createWindow() {
   });
   if (DEV_URL) {
     const url = new URL(DEV_URL);
-    url.searchParams.set('lng', LOCALE);
+    if (LOCALE_OVERRIDE) url.searchParams.set('lng', LOCALE_OVERRIDE);
     win.loadURL(url.toString());
   } else {
     if (!fs.existsSync(DIST_INDEX)) {
       throw new Error('renderer bundle missing: run npm run build');
     }
-    win.loadFile(DIST_INDEX, { query: { lng: LOCALE } });
+    win.loadFile(DIST_INDEX, LOCALE_OVERRIDE ? { query: { lng: LOCALE_OVERRIDE } } : undefined);
   }
 
   if (process.env.VOXSUB_PREVIEW_CLICK !== undefined) {
@@ -1092,7 +1587,7 @@ ipcMain.handle('dialog:pickVideo', async () => {
 ipcMain.handle('dialog:pickOutput', async () => {
   const result = await dialog.showOpenDialog(win, {
     title: '选择任务目录',
-    defaultPath: JOBS_DIR,
+    defaultPath: currentOutputDir(),
     properties: ['openDirectory', 'createDirectory'],
   });
   return result.canceled ? null : result.filePaths[0];
@@ -1106,7 +1601,7 @@ ipcMain.handle('job:add', async (_event, opts) => {
     input: opts.input,
     sourceLang: opts.sourceLang || 'auto',
     targetLang: opts.targetLang,
-    outRoot: opts.outRoot || JOBS_DIR,
+    outRoot: opts.outRoot || currentOutputDir(),
     reviewMode: opts.reviewMode || 'flagged',
     reviewModel: opts.reviewModel || 'auto',
     draftModel: opts.draftModel || 'qwen3.5-4b',
@@ -1118,7 +1613,7 @@ ipcMain.handle('job:add', async (_event, opts) => {
     encoder: opts.encoder || 'auto',
     stylePreset: opts.stylePreset || 'landscape',
     bilingual: Boolean(opts.bilingual),
-    asrModel: opts.asrModel || 'small',
+    asrModel: opts.asrModel || 'large-v3',
     asrDevice: opts.asrDevice || 'auto',
     asrCompute: opts.asrDevice === 'cuda' ? 'float16' : 'int8',
     asrPython: asrPython(),
@@ -1160,7 +1655,7 @@ ipcMain.handle('asr:load', async (_event, opts) => {
   }
   const core = await loadAsrCore();
   return core.loadAsrModel({
-    model: opts?.model || 'small',
+    model: opts?.model || 'large-v3',
     device: opts?.device || 'auto',
     computeType: opts?.computeType || (opts?.device === 'cuda' ? 'float16' : 'int8'),
     modelDir: asrModelDir(),
@@ -1186,7 +1681,10 @@ ipcMain.handle('job:cancel', async (_event, id) => {
 
 ipcMain.handle('job:remove', async (_event, id) => {
   const q = await initQueue();
-  return q.remove(String(id));
+  const key = String(id);
+  const removed = q.remove(key);
+  if (removed) pendingExternalReviews.delete(key);
+  return removed;
 });
 
 ipcMain.handle('job:readText', async (_event, target) => {
@@ -1197,19 +1695,56 @@ ipcMain.handle('job:readText', async (_event, target) => {
 function jobDirOf(job) {
   const dir = job?.jobDir || job?.result?.jobDir;
   if (!dir) throw new Error('job folder not found');
-  const root = path.resolve(JOBS_DIR);
   const target = path.resolve(dir);
-  if (target !== root && !target.startsWith(root + path.sep)) {
+  const allowed = jobRootHistory().some((root) => {
+    const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+    return target.startsWith(prefix);
+  });
+  if (!allowed) {
     throw new Error('job folder outside jobs dir');
   }
   return target;
+}
+
+// Raw revision text stays in the main process after a successful import
+// preview. The renderer only sends back the cue ids the user accepted.
+const pendingExternalReviews = new Map();
+const REVIEW_BUSY_STATES = new Set(['queued', 'running', 'canceling', 'exporting']);
+
+function externalReviewFailure(err) {
+  const details = err?.details && typeof err.details === 'object' ? err.details : {};
+  return {
+    ok: false,
+    error: {
+      code: err?.code ? String(err.code) : 'REVIEW_FAILED',
+      message: String(err?.message || err),
+      ...details,
+    },
+  };
+}
+
+async function externalReviewContext(payload) {
+  const id = String(payload?.id ?? '');
+  const q = await initQueue();
+  const job = q.get(id);
+  if (!job) throw Object.assign(new Error('job not found'), { code: 'REVIEW_NO_JOB' });
+  if (REVIEW_BUSY_STATES.has(job.state)) {
+    throw Object.assign(new Error('任务正在运行或导出，请稍后再试。'), { code: 'REVIEW_JOB_BUSY' });
+  }
+  const core = await loadQueueCore();
+  return { id, q, job, dir: jobDirOf(job), core };
 }
 
 ipcMain.handle('job:translation:get', async (_event, id) => {
   const q = await initQueue();
   const job = q.get(String(id));
   if (!job) throw new Error('job not found');
-  const { readTranslationDraft, readPrepared, summarizeTranslation } = await loadQueueCore();
+  const {
+    readTranslationDraft,
+    readPrepared,
+    summarizeTranslation,
+    describeExternalReview,
+  } = await loadQueueCore();
   const jobDir = jobDirOf(job);
   const doc = readTranslationDraft(jobDir);
   const prepared = readPrepared(jobDir);
@@ -1230,6 +1765,8 @@ ipcMain.handle('job:translation:get', async (_event, id) => {
     summary: doc.summary ?? summarizeTranslation(doc.cues),
     machineSummary: doc.machineSummary ?? null,
     warnings: prepared.warnings ?? [],
+    glossary: Array.isArray(prepared.glossary) ? prepared.glossary : [],
+    review: describeExternalReview(jobDir, doc.cues),
   };
 });
 
@@ -1251,6 +1788,148 @@ ipcMain.handle('job:translation:save', async (_event, payload) => {
   return { ok: true, summary: doc.summary, updatedAt: doc.updatedAt };
 });
 
+ipcMain.handle('job:review:prepare', async (_event, payload) => {
+  try {
+    const ctx = await externalReviewContext(payload);
+    ctx.core.prepareExternalReview(ctx.dir);
+    pendingExternalReviews.delete(ctx.id);
+    const doc = ctx.core.readTranslationDraft(ctx.dir);
+    return {
+      ok: true,
+      review: ctx.core.describeExternalReview(ctx.dir, doc.cues),
+    };
+  } catch (err) {
+    return externalReviewFailure(err);
+  }
+});
+
+ipcMain.handle('job:glossary:save', async (_event, payload) => {
+  try {
+    const ctx = await externalReviewContext(payload);
+    const glossary = ctx.core.saveTaskGlossary(
+      ctx.dir,
+      Array.isArray(payload?.glossary) ? payload.glossary : [],
+    );
+    return { ok: true, glossary };
+  } catch (err) {
+    return externalReviewFailure(err);
+  }
+});
+
+ipcMain.handle('job:review:pick', async (_event, payload) => {
+  try {
+    const ctx = await externalReviewContext(payload);
+    const paths = ctx.core.externalReviewPaths(ctx.dir);
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择 AI chat 修订稿（双语 SRT）',
+      ...(fs.existsSync(paths.dir) ? { defaultPath: paths.dir } : {}),
+      properties: ['openFile'],
+      filters: [
+        { name: 'AI chat 修订稿 (*.srt, *.txt)', extensions: ['srt', 'txt'] },
+      ],
+    });
+    if (result.canceled || !result.filePaths?.[0]) return { ok: true, canceled: true };
+    const file = path.resolve(result.filePaths[0]);
+    const stat = fs.statSync(file);
+    if (!stat.isFile()) {
+      return { ok: false, error: { code: 'REVIEW_FILE_TYPE', message: '请选择修订稿文本文件。' } };
+    }
+    if (!['.srt', '.txt'].includes(path.extname(file).toLowerCase())) {
+      return {
+        ok: false,
+        error: { code: 'REVIEW_FILE_TYPE', message: '只支持 .srt 或 .txt 修订稿文件。' },
+      };
+    }
+    if (stat.size > ctx.core.MAX_EXTERNAL_REVIEW_BYTES) {
+      const limit = Math.round(ctx.core.MAX_EXTERNAL_REVIEW_BYTES / 1024 / 1024);
+      return {
+        ok: false,
+        error: { code: 'REVIEW_FILE_TOO_LARGE', message: `修订稿超过 ${limit} MB 上限。`, limit },
+      };
+    }
+    const raw = fs.readFileSync(file, 'utf8');
+    pendingExternalReviews.delete(ctx.id);
+    const inspection = ctx.core.inspectExternalReview(ctx.dir, raw);
+    pendingExternalReviews.set(ctx.id, { raw, fileName: path.basename(file) });
+    const doc = ctx.core.readTranslationDraft(ctx.dir);
+    return {
+      ok: true,
+      fileName: path.basename(file),
+      inspection,
+      review: ctx.core.describeExternalReview(ctx.dir, doc.cues),
+    };
+  } catch (err) {
+    return externalReviewFailure(err);
+  }
+});
+
+ipcMain.handle('job:review:inspectText', async (_event, payload) => {
+  try {
+    const ctx = await externalReviewContext(payload);
+    const raw = typeof payload?.text === 'string' ? payload.text : '';
+    if (Buffer.byteLength(raw, 'utf8') > ctx.core.MAX_EXTERNAL_REVIEW_BYTES) {
+      const limit = Math.round(ctx.core.MAX_EXTERNAL_REVIEW_BYTES / 1024 / 1024);
+      return {
+        ok: false,
+        error: { code: 'REVIEW_FILE_TOO_LARGE', message: `修订稿超过 ${limit} MB 上限。`, limit },
+      };
+    }
+    pendingExternalReviews.delete(ctx.id);
+    const inspection = ctx.core.inspectExternalReview(ctx.dir, raw);
+    pendingExternalReviews.set(ctx.id, { raw, fileName: null });
+    const doc = ctx.core.readTranslationDraft(ctx.dir);
+    return {
+      ok: true,
+      fileName: null,
+      inspection,
+      review: ctx.core.describeExternalReview(ctx.dir, doc.cues),
+    };
+  } catch (err) {
+    return externalReviewFailure(err);
+  }
+});
+
+ipcMain.handle('job:review:apply', async (_event, payload) => {
+  try {
+    const ctx = await externalReviewContext(payload);
+    const pending = pendingExternalReviews.get(ctx.id);
+    if (!pending) {
+      return {
+        ok: false,
+        error: { code: 'REVIEW_NOT_IMPORTED', message: '没有待应用的修订稿，请先导入并校验。' },
+      };
+    }
+    const result = ctx.core.applyExternalReview(
+      ctx.dir,
+      pending.raw,
+      Array.isArray(payload?.cueIds) ? payload.cueIds : [],
+    );
+    pendingExternalReviews.delete(ctx.id);
+    ctx.q.updateSummary(ctx.id, {
+      total: result.doc.summary.total,
+      empty: result.doc.summary.empty,
+      withFlags: result.doc.summary.flagged,
+      fallback: result.doc.summary.fallback,
+      flagCounts: result.doc.summary.flagCounts,
+      edited: result.doc.summary.edited,
+    });
+    return {
+      ok: true,
+      cues: result.doc.cues,
+      summary: result.doc.summary,
+      appliedCount: result.appliedCount,
+      review: result.review,
+    };
+  } catch (err) {
+    return externalReviewFailure(err);
+  }
+});
+
+ipcMain.handle('clipboard:writeText', async (_event, text) => {
+  clipboard.writeText(String(text ?? ''));
+  return { ok: true };
+});
+
 ipcMain.handle('job:export', async (_event, payload) => {
   const id = String(payload?.id ?? '');
   const q = await initQueue();
@@ -1264,9 +1943,109 @@ ipcMain.handle('job:export', async (_event, payload) => {
   return { ok: true };
 });
 
+ipcMain.handle('job:retry', async (_event, id) => {
+  const q = await initQueue();
+  const ok = await q.retry(String(id));
+  if (!ok) throw new Error('job is not retryable');
+  return { ok: true };
+});
+
+// Lightweight language preflight for `sourceLang: auto`: sample the first 30s
+// with ffmpeg and let the ASR model identify the language. The model/session
+// stays loaded for the real job, so the preflight does not duplicate work.
+ipcMain.handle('job:detectLanguage', async (_event, opts) => {
+  const input = opts?.input ? path.resolve(String(opts.input)) : '';
+  if (!input || !fs.existsSync(input)) throw new Error('video file not found');
+  // Keep the sample next to app data: the dev workspace can run at Low
+  // integrity, where %TEMP% is not writable but APP_DATA is.
+  const dir = fs.mkdtempSync(path.join(APP_DATA, '.lang-preflight-'));
+  const sample = path.join(dir, 'sample.wav');
+  try {
+    await execFileAsync(ffmpegExecutable(), [
+      '-hide_banner', '-loglevel', 'error', '-y', '-t', '30', '-i', input,
+      '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', sample,
+    ], { windowsHide: true, timeout: 120000 });
+    const core = await loadAsrCore();
+    return await core.detectSpokenLanguage({
+      input: sample,
+      model: opts?.asrModel || 'medium',
+      device: opts?.asrDevice || 'auto',
+      computeType: opts?.asrDevice === 'cuda' ? 'float16' : 'int8',
+      modelDir: asrModelDir(),
+      python: asrPython(),
+      timeoutMs: 10 * 60 * 1000,
+    });
+  } finally {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort temp cleanup.
+    }
+  }
+});
+
+ipcMain.handle('video:thumbnails', async (_event, payload) => {
+  try {
+    const source = allowedFile(payload?.source, { allowJobInputs: true });
+    const stat = await fs.promises.stat(source);
+    if (!stat.isFile()) return { ok: false, error: 'video not found' };
+    const durationMs = Math.max(1000, Math.round(Number(payload?.durationMs) || 0));
+    const count = thumbnailCount(durationMs);
+    const key = crypto.createHash('sha1')
+      .update([source, stat.size, stat.mtimeMs, durationMs, count, THUMBNAIL_VERSION].join('|'))
+      .digest('hex')
+      .slice(0, 24);
+    const dir = path.join(THUMBNAIL_DIR, key);
+    let pending = thumbnailBuilds.get(dir);
+    if (!pending) {
+      pending = (async () => {
+        const frames = (await readThumbnailCache(dir, count))
+          || await buildThumbnailFrames(source, durationMs, dir, count);
+        return { ok: true, frames, count };
+      })();
+      thumbnailBuilds.set(dir, pending);
+      pending.then(
+        () => { thumbnailBuilds.delete(dir); },
+        () => { thumbnailBuilds.delete(dir); },
+      );
+    }
+    return await pending;
+  } catch (err) {
+    logLine('video thumbnails failed', String(err?.message || err));
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
+function openWithExplorer(target) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' });
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
 ipcMain.handle('job:open', async (_event, target) => {
   if (!target) return 'missing path';
-  return shell.openPath(String(target));
+  const resolved = path.resolve(String(target));
+  try {
+    const stat = await fs.promises.stat(resolved);
+    if (stat.isDirectory() && process.platform === 'win32') {
+      try {
+        await openWithExplorer(resolved);
+        return '';
+      } catch (err) {
+        logLine('explorer open failed; falling back', resolved, String(err?.message || err));
+      }
+    }
+    const error = await shell.openPath(resolved);
+    if (error) logLine('job:open failed', resolved, error);
+    return error;
+  } catch (err) {
+    return String(err?.message || err);
+  }
 });
 
 ipcMain.handle('job:reveal', async (_event, target) => {
@@ -1274,18 +2053,80 @@ ipcMain.handle('job:reveal', async (_event, target) => {
   shell.showItemInFolder(String(target));
 });
 
+function changeOutputDir(target, { reset = false } = {}) {
+  try {
+    const previous = currentOutputDir();
+    const resolved = reset
+      ? runtimeLayout.validateOutputDir(DEFAULT_OUTPUT_DIR)
+      : runtimeLayout.validateOutputDir(target);
+    if (resolved !== previous) {
+      const previousSettings = {
+        outputDir: settings.outputDir,
+        outputDirHistory: [...settings.outputDirHistory],
+      };
+      settings.outputDirHistory = [...new Set([previous, ...settings.outputDirHistory])].slice(-20);
+      settings.outputDir = reset || resolved === path.resolve(DEFAULT_OUTPUT_DIR) ? null : resolved;
+      if (!saveSettings()) {
+        settings = previousSettings;
+        return { ok: false, error: '无法写入设置文件，请检查应用数据目录的写权限。' };
+      }
+      logLine('output dir changed', previous, '->', resolved);
+    }
+    return { ok: true, changed: resolved !== previous, info: appInfo() };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+ipcMain.handle('dialog:pickOutputDir', async () => {
+  const result = await dialog.showOpenDialog(win, {
+    title: '选择产出文件目录',
+    defaultPath: currentOutputDir(),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  return result.canceled ? null : result.filePaths[0];
+});
+
+ipcMain.handle('settings:get', async () => ({ ok: true, info: appInfo() }));
+
+ipcMain.handle('settings:setOutputDir', async (_event, target) => changeOutputDir(target));
+
+ipcMain.handle('settings:resetOutputDir', async () => changeOutputDir(DEFAULT_OUTPUT_DIR, { reset: true }));
+
+ipcMain.handle('setup:plan', async () => setupPlan());
+ipcMain.handle('setup:run', async (_event, payload) => setupRun(payload || {}));
+
 ipcMain.handle('app:info', async () => appInfo());
 
-logLine('boot', `packaged=${PACKAGED}`, `appData=${APP_DATA}`, `jobs=${JOBS_DIR}`);
+ipcMain.handle('app:close-response', async (event, ok) => {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
+  if (!closePending) return false;
+  if (!ok) {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+    closePending = false;
+    return true;
+  }
+  closeWindowNow();
+  return true;
+});
+
+logLine('boot', `packaged=${PACKAGED}`, `appData=${APP_DATA}`, `jobs=${currentOutputDir()}`);
 
 app.whenReady().then(async () => {
   logLine('ready');
-  fs.mkdirSync(JOBS_DIR, { recursive: true });
+  Menu.setApplicationMenu(null);
+  fs.mkdirSync(LEGACY_JOBS_DIR, { recursive: true });
+  fs.mkdirSync(currentOutputDir(), { recursive: true });
   protocol.handle('voxsub-file', async (request) => {
     try {
       const url = new URL(request.url);
       const file = allowedFile(url.searchParams.get('path'), { allowJobInputs: true });
-      return net.fetch(pathToFileURL(file).toString());
+      const stat = await fs.promises.stat(file);
+      if (!stat.isFile()) return new Response('not found', { status: 404 });
+      return mediaFileResponse(file, stat, request);
     } catch {
       return new Response('forbidden', { status: 403 });
     }
