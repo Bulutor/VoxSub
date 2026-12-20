@@ -1,0 +1,182 @@
+<div align="center">
+
+<img src="apps/desktop/build/icon.png" width="112" alt="VoxSub icon" />
+
+# VoxSub
+
+**Local speech recognition · Local AI translation · Subtitle calibration · Video & subtitle export**
+
+[简体中文](README.md) · [English](README.en.md)
+
+</div>
+
+VoxSub is a Windows desktop subtitle tool: import a video, let it run speech recognition, translation and review, refine the subtitles in a side-by-side editor, then export subtitled videos, the original SRT, the translated SRT and an optional bilingual SRT. Video, subtitles and model inference all stay on your machine — **your videos are never uploaded**.
+
+## Download & install
+
+- **Installer (Windows 10/11 x64)**: [download the latest VoxSub](https://github.com/Bulutor/VoxSub/releases/latest) → `VoxSub-0.1.0-x64.exe`. Run it and choose your installation folder in the wizard.
+- The NSIS installer lets you pick the folder; the new logo is used for the installer, shortcuts and the application window.
+- The installer is not code-signed yet, so Windows SmartScreen may show “Unknown publisher”. Check the download source and choose “Run anyway”.
+- Bundled: FFmpeg, a portable Python runtime, the faster-whisper worker and the translation core. **Ollama, translation models and speech models** are downloaded on demand into the install folder by the in-app wizard (next section).
+
+## First run: prepare the runtime
+
+1. Start VoxSub → click the **gear** at top right → **Settings** → **Open runtime setup wizard**. Clicking the disconnected Ollama status at the top also opens it.
+2. The wizard lists the **download URL**, **destination** and recommendation badge for every missing component. Missing recommended items are selected by default (portable Ollama runtime, Qwen3.5 4B, HY-MT1.5 7B, Faster-Whisper large-v3).
+3. After reviewing, tick “I have reviewed the download URLs and destinations above and agree to start downloading” → click **Start setup**. Keep the window open while downloads run.
+4. Prefer a script? This opens the same wizard directly:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File "<install folder>\resources\scripts\setup-runtime.ps1"
+   ```
+
+The wizard only configures environment variables **inside the VoxSub process**: `OLLAMA_MODELS`, `VOXSUB_ASR_MODEL_DIR`, `VOXSUB_QWEN_ASR_MODEL_DIR`, `HF_HOME`, and puts `<tools folder>\ollama` in front of `PATH`. **No system environment variables are changed and no administrator rights are needed.** If the install folder is not writable, Settings says so and falls back to the application-data folder for tools and models.
+
+![Runtime setup wizard](docs/readme/06-setup-zh.png)
+
+**Figure 6 — Runtime setup wizard.** ① current status and selected count; ② portable Ollama runtime (URL, destination, status); ③ translation models, each with its URL, destination and ready state.
+
+![Confirm downloads and start setup](docs/readme/07-setup-confirm-zh.png)
+
+**Figure 7 — Lower part of the wizard.** ④ speech models: missing ones are selectable, `large-v3` is the default; ⑤ app-scoped environment variables (apply automatically, only to VoxSub and its child processes); ⑥ confirmation checkbox → **Start setup**.
+
+## Quick start
+
+1. **Import a video**: drag and drop, or click “Choose file”. MP4 / MKV / MOV / AVI / WebM are supported.
+2. **Choose options**: source/target language, a duration preset or individual models. For a quick first run, pick a duration preset.
+3. **Start job**: jobs run one at a time; after speech recognition and translation the job enters **Ready to calibrate**.
+4. **Calibrate subtitles**: click “Calibrate subtitles” to open the editor. Edit translations/timings, and optionally use “Unify glossary” or “AI chat check”. “Generate directly” skips manual editing.
+5. **Generate files**: click “Generate files”, then “Open folder” on the job card to see the videos and SRT files.
+
+![Main window (top)](docs/readme/01-main-top-zh.png)
+
+**Figure 1 — Main window.** ① Ollama status, current output folder, UI language (简体中文/English/ไทย) and Settings; ② duration presets; ③ source / target language; ④ draft / review / speech-recognition model buttons; ⑤ performance & preheat; ⑥ glossary; ⑦ review mode / subtitle mode; ⑧ job queue — “Calibrate subtitles” / “Generate directly” for jobs ready to calibrate, and artifacts / “Calibrate again” for finished jobs.
+
+![Main window (bottom)](docs/readme/02-main-options-zh.png)
+
+**Figure 2 — Lower main-window options.** ⑨ encoder / subtitle style; ⑩ ASR device; ⑪ extra bilingual subtitles / ASR gap fill; ⑫ Start job.
+
+## Options reference
+
+| Control | What it does / recommendation |
+|---|---|
+| Duration preset (Fig. 1 ②) | Under 1 min / 1–5 / 5–10 / 10–30 / 30+ minutes. Applies a quality-first preset (Qwen3.5 4B draft, quality-spot-check review with the automatic review model, best downloaded ASR, hard subtitles, automatic encoder, landscape style, automatic ASR device). Quality is never downgraded for short videos; you can still change every option afterwards. |
+| Source / target language (Fig. 1 ③) | Auto / Chinese / Thai / Japanese / Korean / English. With “Auto”, the first 30 seconds are language-checked before starting; if the detected language equals the target, the job is blocked. |
+| Draft model (Fig. 1 ④) | Default **Qwen3.5 4B**. Click the model button to switch among installed Ollama models and see tag, size, notes and model folder. |
+| Review model (Fig. 1 ④) | Default **Auto**: once the source language is known, **HY-MT1.5 7B** is used for every supported language pair. You can pick another installed model explicitly. |
+| Speech model (Fig. 1 ④) | Default **large-v3**; small (fast) and medium are also available. Only needed when the video has no subtitle track. Qwen3-ASR 1.7B is an optional extra backend that needs a separate Python environment and is not installed by the default wizard. |
+| Review mode (Fig. 1 ⑦) | **Quality spot check (recommended)**: every flagged or high-risk cue is reviewed plus a ~15% stratified random sample; **All candidates**: review everything (slower); **Off**: fastest. A review candidate replaces the draft only when it passes validation and adds no new flags. |
+| Subtitle mode (Fig. 1 ⑦) | **Hard**: burn translated subtitles into the picture (`02_translated_hardsub.mp4`); **Soft**: mux a subtitle track into `02_translated_softsub.mkv` that players can switch off. |
+| Encoder (Fig. 2 ⑨) | **Auto** (GPU first) / CPU / GPU. Auto tries GPU, then falls back to libx264. |
+| Subtitle style (Fig. 2 ⑨) | Landscape / vertical / movie presets; font size, margins and font family are matched to the target language. |
+| ASR device (Fig. 2 ⑩) | Auto (recommended) / CPU / CUDA. Release ASR VRAM from “Performance & preheat” when memory is tight. |
+| Extra bilingual subtitles (Fig. 2 ⑪) | Adds `05_bilingual.srt` with original + translated lines. |
+| ASR gap fill (Fig. 2 ⑪) | On by default. Uses VAD to find “speech but no subtitle” gaps (≥2 s each) and re-transcribes them. Better coverage, slightly slower. |
+| Glossary (Fig. 1 ⑥) | One `source term=translation` per line (`=>` also works). It is included in draft/review prompts and AI chat check files so the same term is translated consistently. |
+| Performance & preheat (Fig. 1 ⑤) | Shows whether draft/review/speech models are loaded; actions: “Warm current task”, “Load ASR”, “Release ASR VRAM”, “Refresh status”. Ollama keep-alive defaults to 2 h (4 h, 8 h or forever also available). “On demand” only loads models this task needs. On 8 GB VRAM two translation models usually cannot stay resident together; the task loads them sequentially — this is a hardware limit. |
+
+![Model picker](docs/readme/08-models-zh.png)
+
+**Figure 8 — Model picker.** ① Draft / Review / Speech tabs; ② model cards with recommended/current badges, tag and size, strengths/applicability/not-recommended notes — click a card to select it; ③ actual model-store folder and “Open folder”.
+
+## Subtitle calibration & export
+
+When a job is “Ready to calibrate”, click **Calibrate subtitles** (Fig. 1 ⑧). Edits are saved automatically; artifacts are re-rendered from the calibrated draft only when you click “Generate files”.
+
+![Subtitle calibration](docs/readme/03-editor-zh.png)
+
+**Figure 3 — Subtitle editor.** ① Top actions: back, **Unify glossary**, **AI chat check**, Generate files; ② quick filters: All / Needs work / Empty / Edited; ③ per-cue editing: timing, source text, translation and per-cue split/merge/delete actions. Source and translation are editable; timings can be typed. ④ Original video preview with follow-play; ⑤ timeline: click to seek, drag blocks or top handles to change start/end.
+
+- Insert, split, merge and delete cues, or type a timecode directly.
+- **Unify glossary**: scans subtitles with `source term=unified translation`, previews old → unified phrasing, and writes back only after you confirm. The glossary is saved into the task and included in AI chat check files/prompts. Cues it cannot rewrite automatically appear as “Needs unification” for manual editing or AI chat checking.
+- Click **Generate files** when done.
+
+Every export (`export/`) contains:
+
+| File | Content |
+|---|---|
+| `00_翻译配置.md` | Models, review settings, parameters and calibration statistics for this run |
+| `01_original_with_subs.*` | Original-language subtitled video (soft subtitles) |
+| `02_translated_hardsub.mp4` or `02_translated_softsub.mkv` | Translated hard-subtitle or soft-subtitle video |
+| `03_original.srt` / `04_translated.srt` | Original-language / translated SRT |
+| `05_bilingual.srt` | Only when “Extra bilingual subtitles” is enabled |
+
+## AI chat check workflow
+
+This is an optional **manual review** loop: VoxSub never connects to or uploads to an external AI chat. It prepares the check file and validates/applies the revision you bring back.
+
+![AI chat check](docs/readme/04-ai-chat-zh.png)
+
+**Figure 4 — AI chat check.** ① prepare the check file and copy the prompt; ② import or paste the bilingual SRT returned by AI chat — VoxSub validates the diff before writing anything back.
+
+1. **Prepare the check file** (Fig. 4 ①): in the subtitle editor click “AI chat check” → “Generate bilingual SRT + check TXT”. Files are written to the job's `work/ai-chat-review/`; the final `export/` is not created yet.
+2. **Hand it to AI chat manually**: click “Copy prompt for AI chat”, open your preferred AI chat, upload `ai-chat-review.txt`, paste the prompt and ask for a **complete bilingual SRT**. The prompt includes the glossary. Cue count, order, timecodes and source text must remain unchanged.
+3. **Bring the revision back** (Fig. 4 ②): click “Import revised SRT file” or “Paste SRT returned by AI chat”. VoxSub validates **cue count, order, timecodes and source text**; only translations may change. Any error blocks the import and lists every problem while leaving current subtitles untouched. A red correction prompt can be copied next to the errors so AI chat can fix everything in one pass. After validation, the diff preview lets you tick individual suggestions; only “Apply” writes them into the draft.
+4. **Stale checks**: editing subtitles after preparing the check file marks it stale; regenerate before importing again. Final videos/SRTs are always rendered by VoxSub from the calibrated draft — the AI-returned SRT is never copied straight to the export.
+
+## Settings: output folder & runtime
+
+Click the **gear** at top right.
+
+![Settings](docs/readme/05-settings-zh.png)
+
+**Figure 5 — Settings.** ① Output folder: default/custom badge, current path, Change folder, Restore default, Open folder; ② Tools & models: install folder, tools folder, models folder, Ollama models, speech models, and the button that opens the runtime setup wizard.
+
+- **Change folder** immediately saves the new output folder. New jobs and exports go there; **existing jobs keep their original folder and remain viewable/editable/exportable**.
+- Default output folder: `<install folder>\output` for packaged builds; `<project>\.voxsub-data\output` for development. The current path is always shown in the top bar and Settings.
+- Missing folders are created automatically; a path that is not a folder or is not writable is rejected with a message.
+- **Tools & models** normally live in `tools\` and `models\` under the install folder. If an environment variable of the same name already exists (for example, you set `OLLAMA_MODELS` yourself), VoxSub keeps using it. Settings and the wizard always show the **effective** paths.
+- If the install folder is not writable, app-data folders are used instead and Settings shows a notice.
+
+```text
+<install folder>\
+├─ VoxSub.exe
+├─ tools\ollama\                    portable Ollama runtime
+├─ models\
+│  ├─ ollama\                       OLLAMA_MODELS (translation models)
+│  ├─ faster-whisper\               VOXSUB_ASR_MODEL_DIR
+│  ├─ qwen3-asr-1.7b\               VOXSUB_QWEN_ASR_MODEL_DIR (optional)
+│  └─ hf-cache\                     HF_HOME
+├─ output\                          default output folder (change in Settings)
+└─ resources\
+   ├─ ffmpeg\  python\  translator-core\
+   └─ scripts\setup-runtime.ps1
+```
+
+## Run from source & build
+
+Requires Windows, Node.js 20+ and npm. Runtime setup/models still work through the wizard (or point `VOXSUB_*` variables at existing folders).
+
+```powershell
+git clone https://github.com/Bulutor/VoxSub.git
+cd VoxSub\apps\desktop
+npm install
+npm run build
+npm start          # launch Electron with the production bundle
+# or npm run dev   # Vite + Electron development mode
+```
+
+```powershell
+# Build the NSIS installer: apps\desktop\release\VoxSub-0.1.0-x64.exe
+cd VoxSub\apps\desktop
+npm run dist:nsis
+
+# Core tests
+cd VoxSub
+node --test --test-concurrency=1 packages/translator-core/test/*.test.mjs
+
+# Rebuild the app icon (requires Pillow)
+python apps\desktop\scripts\make-icon.py
+```
+
+Developer notes: [apps/desktop/README.md](apps/desktop/README.md); translation core: [packages/translator-core/README.md](packages/translator-core/README.md).
+
+## Privacy, limits & FAQ
+
+- **Local processing**: video, subtitles and model inference stay on your machine. VoxSub has no telemetry and never uploads content automatically; only when you manually hand a check file to an external AI chat does data leave your computer.
+- **Consent before download**: the in-app wizard shows every URL and destination before any download starts; nothing is fetched until you tick the confirmation.
+- **First download is large**: the portable Ollama runtime is ~1.8 GB, and models range from several GB to well over ten GB. Plan disk space and keep a network connection available.
+- **VRAM**: an 8 GB GPU usually cannot hold Qwen3.5 4B and HY-MT1.5 7B together; VoxSub loads them sequentially. Check status, warm the current task or release ASR VRAM in “Performance & preheat”.
+- **GPU encoding**: “Auto” tries GPU first and falls back to CPU (libx264) when unavailable.
+- **Optional Qwen3-ASR** needs a separate Python environment and is not included by default; Faster-Whisper is enough for normal use. See developer notes for custom setups.
+- **Limits**: Windows x64 installer only for now; the installer is unsigned; hard subtitles require re-encoding the whole video and are slower than soft subtitles.

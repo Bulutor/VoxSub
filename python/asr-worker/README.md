@@ -5,20 +5,20 @@
 ## 安装
 
 ```powershell
-py -3.12 -m venv D:\learn_\VoxSub\.venv-asr
-D:\learn_\VoxSub\.venv-asr\Scripts\python.exe -m pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+py -3.12 -m venv .venv-asr
+.\.venv-asr\Scripts\python.exe -m pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
 ```
 
-模型默认从 `hf-mirror.com` 下载到 `D:\learn_\VoxSub\models\faster-whisper`。
+模型默认从 `hf-mirror.com` 下载到 `models\faster-whisper`。
 
 ## 运行
 
 ```powershell
 $env:HF_ENDPOINT='https://hf-mirror.com'
-$env:HF_HOME='D:\learn_\VoxSub\.hf-cache'
+$env:HF_HOME='.hf-cache'
 $env:HF_HUB_DISABLE_XET='1'
 
-D:\learn_\VoxSub\.venv-asr\Scripts\python.exe transcribe.py `
+.\.venv-asr\Scripts\python.exe transcribe.py `
   --input video.mp4 `
   --output out.srt `
   --model small `
