@@ -342,6 +342,11 @@ export default function EditorTimeline({
       if (accepted !== false) onSelect(cue.id, { seek: false, revealList: true });
       return;
     }
+    if (event.metaKey) return;
+    // Plain ←/→ are video seek shortcuts everywhere, including a focused
+    // cue bar. Only modified arrows edit timing: Ctrl moves the whole cue,
+    // Shift trims the end and Alt trims the start.
+    if (!event.ctrlKey && !event.shiftKey && !event.altKey) return;
     const mode = event.altKey ? 'start' : event.shiftKey ? 'end' : 'move';
     const next = nudgeCueTiming(cues, cue.id, mode, direction * NUDGE_STEP_MS, durationMs);
     event.preventDefault();

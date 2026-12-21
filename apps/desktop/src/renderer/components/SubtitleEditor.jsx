@@ -988,7 +988,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
       if (key === ' ' && event.repeat) return;
       if (key !== ' ' && key !== 'Spacebar' && key !== 'ArrowLeft' && key !== 'ArrowRight') return;
       if (typeof event.target?.closest === 'function' && event.target.closest(
-        'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], .ed-timeline, .ed-resizer',
+        'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], .ed-resizer',
       )) return;
       if (!videoRef.current) return;
       event.preventDefault();

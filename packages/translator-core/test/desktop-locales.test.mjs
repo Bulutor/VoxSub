@@ -78,6 +78,7 @@ test('new timeline and subtitle-style labels exist in every locale', () => {
     assert.ok(json.subtitleStyle.positionHint.includes('{{slot}}'), `${locale}: position hint must name the active slot`);
     assert.ok(json.editor.timelineKeyHint.includes('Ctrl+Shift'), `${locale}: timeline hint must mention the start-align shortcut`);
     assert.ok(json.editor.timelineKeyHint.includes('Ctrl+Alt'), `${locale}: timeline hint must mention the end-align shortcut`);
+    assert.ok(json.editor.timelineKeyHint.includes('Ctrl+←/→'), `${locale}: timeline hint must show Ctrl+arrow for moving a cue`);
     assert.ok(json.editor.timelineKeyHint.includes('J'), `${locale}: timeline hint must mention the playhead pin key`);
     assert.notEqual(json.editor.lockPlayheadHint, json.editor.unlockPlayheadHint, `${locale}: pinned and released hints must differ`);
     assert.equal(Object.keys(json.subtitleStyle.presets).length, 9);
