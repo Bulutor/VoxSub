@@ -480,7 +480,7 @@
     "trackSource": "原语言",
     "trackTarget": "译文",
     "timelineHint": "拖色块移动 · 拖两端改起止 · 允许留白 · 吸附播放头/整秒/相邻边缘",
-    "timelineKeyHint": "方向键：移动 100ms · Shift+方向键：改结束 · Alt+方向键：改开始",
+    "timelineKeyHint": "方向键：移动 100ms · Shift+方向键：改结束 · Alt+方向键：改开始\nCtrl+Shift+←/→：开头对齐竖线（竖线在左按 ←，在右按 →）\nCtrl+Alt+←/→：结尾对齐竖线（竖线在左按 ←，在右按 →）",
     "gapBefore": "前留白 {{ms}} ms",
     "gapAfter": "后留白 {{ms}} ms",
     "zoomLevel": "时间轴缩放",

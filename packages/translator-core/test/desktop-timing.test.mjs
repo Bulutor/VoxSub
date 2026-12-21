@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  alignCueEdgeToPlayhead,
   clampDragTiming,
   nudgeCueTiming,
   snapDragTiming,
@@ -86,6 +87,56 @@ test('keyboard nudges trim or move by 100ms and stop at a neighbour', () => {
     startMs: 1100, endMs: 2000, changed: true,
   });
   assert.equal(nudgeCueTiming(input, 'b', 'end', -100, 3000).endMs - nudgeCueTiming(input, 'b', 'end', -100, 3000).startMs, 900);
+});
+
+test('alignment shortcuts move only in the arrow direction and can trim either edge', () => {
+  const cue = { id: 'b', startMs: 2000, endMs: 4000 };
+  const unchanged = { startMs: 2000, endMs: 4000, changed: false };
+  // Start edge: → moves it forward, ← moves it backward.
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'start', 3000, 1), { startMs: 3000, endMs: 4000, changed: true });
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'start', 1500, -1), { startMs: 1500, endMs: 4000, changed: true });
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'start', 1500, 1), unchanged, '→ ignores a playhead left of the start');
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'start', 3000, -1), unchanged, '← ignores a playhead right of the start');
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'start', 2000, 1), unchanged, 'an already aligned edge is a no-op');
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'start', 2000, -1), unchanged);
+  // End edge: → extends it, ← trims it.
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'end', 4500, 1), { startMs: 2000, endMs: 4500, changed: true });
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'end', 3500, -1), { startMs: 2000, endMs: 3500, changed: true });
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'end', 4500, -1), unchanged, '← ignores a playhead right of the end');
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'end', 3500, 1), unchanged, '→ ignores a playhead left of the end');
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'end', 4000, -1), unchanged);
+  // The playhead becomes an integer millisecond, and bad input never moves a cue.
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'start', 3000.6, 1), { startMs: 3001, endMs: 4000, changed: true });
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'move', 3000, 1), unchanged);
+  assert.deepEqual(alignCueEdgeToPlayhead(cue, 'start', Number.NaN, 1), unchanged);
+  assert.deepEqual(alignCueEdgeToPlayhead(null, 'start', 3000, 1), { startMs: 0, endMs: 0, changed: false });
+});
+
+test('aligned edge candidates still go through the normal duration and overlap checks', () => {
+  const input = [
+    { id: 'a', startMs: 0, endMs: 2000 },
+    { id: 'b', startMs: 3000, endMs: 4000 },
+    { id: 'c', startMs: 5000, endMs: 6000 },
+  ];
+  const b = input[1];
+  const overlap = alignCueEdgeToPlayhead(b, 'start', 1500, -1);
+  assert.deepEqual(overlap, { startMs: 1500, endMs: 4000, changed: true });
+  assert.deepEqual(validateCueTiming(input, 'b', overlap.startMs, overlap.endMs), {
+    ok: false, reason: 'overlap', conflictId: 'a',
+  });
+  const tooShort = alignCueEdgeToPlayhead(b, 'start', 3950, 1);
+  assert.deepEqual(tooShort, { startMs: 3950, endMs: 4000, changed: true });
+  assert.equal(validateCueTiming(input, 'b', tooShort.startMs, tooShort.endMs).reason, 'tooShort');
+  const endOverlap = alignCueEdgeToPlayhead(b, 'end', 5500, 1);
+  assert.equal(validateCueTiming(input, 'b', endOverlap.startMs, endOverlap.endMs).reason, 'overlap');
+  const valid = alignCueEdgeToPlayhead(b, 'end', 4500, 1);
+  assert.equal(validateCueTiming(input, 'b', valid.startMs, valid.endMs).ok, true);
+  // Neighbours stay untouched even when a valid candidate is produced.
+  assert.deepEqual(input.map(({ id, startMs, endMs }) => ({ id, startMs, endMs })), [
+    { id: 'a', startMs: 0, endMs: 2000 },
+    { id: 'b', startMs: 3000, endMs: 4000 },
+    { id: 'c', startMs: 5000, endMs: 6000 },
+  ]);
 });
 
 test('snap targets only win inside tolerance, and moving clips can align either edge', () => {

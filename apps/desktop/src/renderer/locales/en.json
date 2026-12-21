@@ -480,7 +480,7 @@
     "trackSource": "Source",
     "trackTarget": "Translation",
     "timelineHint": "Drag blocks to move · Drag edges to trim · Gaps allowed · Snaps to playhead, seconds or neighbour edges",
-    "timelineKeyHint": "←/→ move 100ms · Shift+←/→ trim end · Alt+←/→ trim start",
+    "timelineKeyHint": "←/→ move 100ms · Shift+←/→ trim end · Alt+←/→ trim start\nCtrl+Shift+←/→: align start to playhead (← when playhead is left, → when right)\nCtrl+Alt+←/→: align end to playhead (← when playhead is left, → when right)",
     "gapBefore": "Before: {{ms}} ms gap",
     "gapAfter": "After: {{ms}} ms gap",
     "zoomLevel": "Timeline zoom",

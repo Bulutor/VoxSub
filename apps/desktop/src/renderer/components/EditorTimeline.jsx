@@ -14,6 +14,7 @@ import {
 } from '../timelineLayout';
 import {
   NUDGE_STEP_MS,
+  alignCueEdgeToPlayhead,
   nudgeCueTiming,
   snapDragTiming,
   timingGaps,
@@ -326,6 +327,18 @@ export default function EditorTimeline({
   const onCueKeyDown = (event, cue) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     const direction = event.key === 'ArrowRight' ? 1 : -1;
+    if (event.ctrlKey && !event.metaKey && (event.shiftKey !== event.altKey)) {
+      // Ctrl+Shift aligns the start; Ctrl+Alt aligns the end. Direction matters:
+      // ← only reaches a playhead on the left, → only one on the right.
+      const edgeMode = event.shiftKey ? 'start' : 'end';
+      event.preventDefault();
+      event.stopPropagation();
+      const aligned = alignCueEdgeToPlayhead(cue, edgeMode, currentMs, direction);
+      if (!aligned.changed) return;
+      const accepted = onChangeTime(cue.id, { startMs: aligned.startMs, endMs: aligned.endMs });
+      if (accepted !== false) onSelect(cue.id, { seek: false, revealList: true });
+      return;
+    }
     const mode = event.altKey ? 'start' : event.shiftKey ? 'end' : 'move';
     const next = nudgeCueTiming(cues, cue.id, mode, direction * NUDGE_STEP_MS, durationMs);
     event.preventDefault();

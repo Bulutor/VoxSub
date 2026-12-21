@@ -195,6 +195,26 @@ export function nudgeCueTiming(cues, id, mode, deltaMs, durationMs = 0) {
   };
 }
 
+/**
+ * Move one cue edge onto the playhead, but only when the arrow points toward
+ * the playhead: → needs the playhead to the right of the edge and ← needs it
+ * to the left. The returned pair is a candidate; callers still run the normal
+ * validateCueTiming rules before saving it.
+ */
+export function alignCueEdgeToPlayhead(cue, mode, playheadMs, direction) {
+  const startMs = finiteNumber(cue?.startMs, 0);
+  const endMs = finiteNumber(cue?.endMs, 0);
+  const playhead = Math.round(finiteNumber(playheadMs, Number.NaN));
+  const unchanged = { startMs, endMs, changed: false };
+  if (!cue || !Number.isFinite(playhead) || (mode !== 'start' && mode !== 'end')
+    || (direction !== 1 && direction !== -1)) return unchanged;
+  const edge = mode === 'start' ? startMs : endMs;
+  if (direction > 0 ? playhead <= edge : playhead >= edge) return unchanged;
+  return mode === 'start'
+    ? { startMs: playhead, endMs, changed: true }
+    : { startMs, endMs: playhead, changed: true };
+}
+
 /** Visible breathing room before/after a cue in the chronological order. */
 export function timingGaps(cues, id) {
   const sorted = [...(cues ?? [])].sort((a, b) => (
