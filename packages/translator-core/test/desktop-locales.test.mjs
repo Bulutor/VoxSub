@@ -59,6 +59,7 @@ test('new timeline and subtitle-style labels exist in every locale', () => {
     'gapBefore', 'gapAfter', 'timelineKeyHint', 'timeOverlap', 'timeTooShort', 'sourceContext',
     'resizeColumns', 'resizeColumnsHint', 'resizeTimeline', 'resizeTimelineHint',
     'playbackRate', 'playbackRateHint', 'seekStep', 'seekStepHint', 'shortcutHint',
+    'lockPlayheadHint', 'unlockPlayheadHint',
   ];
   const requiredStyle = [
     'slotLabel', 'slotSource', 'slotTarget', 'sourceAbove', 'sourceAboveHint', 'enableSourceFirst',
@@ -77,6 +78,8 @@ test('new timeline and subtitle-style labels exist in every locale', () => {
     assert.ok(json.subtitleStyle.positionHint.includes('{{slot}}'), `${locale}: position hint must name the active slot`);
     assert.ok(json.editor.timelineKeyHint.includes('Ctrl+Shift'), `${locale}: timeline hint must mention the start-align shortcut`);
     assert.ok(json.editor.timelineKeyHint.includes('Ctrl+Alt'), `${locale}: timeline hint must mention the end-align shortcut`);
+    assert.ok(json.editor.timelineKeyHint.includes('J'), `${locale}: timeline hint must mention the playhead pin key`);
+    assert.notEqual(json.editor.lockPlayheadHint, json.editor.unlockPlayheadHint, `${locale}: pinned and released hints must differ`);
     assert.equal(Object.keys(json.subtitleStyle.presets).length, 9);
     assert.equal(Object.keys(json.subtitleStyle.positionPoints).length, 9);
   }

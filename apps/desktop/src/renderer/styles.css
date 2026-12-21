@@ -1990,6 +1990,12 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-s
 .ed-playhead-handle { position: absolute; top: 0; left: -5px; width: 10px; height: 18px; border-radius: 4px; background: #f8fafc; border: 1px solid rgba(10, 14, 20, 0.85); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55); pointer-events: none; }
 .ed-playhead-line { position: absolute; top: 16px; bottom: 0; left: -1px; width: 2px; background: #f8fafc; box-shadow: 0 0 4px rgba(0, 0, 0, 0.55); pointer-events: none; }
 .ed-playhead:focus-visible .ed-playhead-handle { box-shadow: 0 0 0 2px var(--accent); }
+.ed-playhead.locked .ed-playhead-handle {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.22), 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+.ed-playhead.locked .ed-playhead-line { background: var(--accent); box-shadow: 0 0 5px rgba(45, 212, 191, 0.55); }
+.ed-playhead.locked:focus-visible .ed-playhead-handle { box-shadow: 0 0 0 2px var(--accent), 0 0 9px rgba(45, 212, 191, 0.55); }
 
 /* ---------- manual AI chat review desk ---------- */
 .ai-review-overlay {

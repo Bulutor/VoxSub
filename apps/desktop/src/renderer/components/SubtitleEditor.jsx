@@ -247,6 +247,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const [seekStepMs, setSeekStepMs] = useState(DEFAULT_SEEK_STEP_MS);
   const [playbackRate, setPlaybackRate] = useState(DEFAULT_PLAYBACK_RATE);
   const [rateMenuOpen, setRateMenuOpen] = useState(false);
+  const [playheadLocked, setPlayheadLocked] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [confirm, setConfirm] = useState(null);
   const [review, setReview] = useState({ exists: false });
@@ -294,6 +295,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     setSeekStepMs(DEFAULT_SEEK_STEP_MS);
     setPlaybackRate(DEFAULT_PLAYBACK_RATE);
     setRateMenuOpen(false);
+    setPlayheadLocked(false);
     setStage({ left: 0, top: 0, width: 0, height: 0 });
     window.voxsub.getTranslation(jobId)
       .then((data) => {
@@ -709,6 +711,10 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     }
   }, []);
 
+  const togglePlayheadLock = useCallback(() => {
+    setPlayheadLocked((locked) => !locked);
+  }, []);
+
   const seekBy = useCallback((deltaMs) => {
     const video = videoRef.current;
     if (!video) return;
@@ -993,6 +999,22 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     window.addEventListener('keydown', onPlaybackKey);
     return () => window.removeEventListener('keydown', onPlaybackKey);
   }, [confirm, glossaryOpen, rateMenuOpen, reviewOpen, seekBy, seekStepMs, togglePlayback]);
+
+  useEffect(() => {
+    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen) return undefined;
+    const onPlayheadLockKey = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (String(event.key).toLowerCase() !== 'j') return;
+      if (typeof event.target?.closest === 'function' && event.target.closest(
+        'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+      )) return;
+      event.preventDefault();
+      togglePlayheadLock();
+    };
+    window.addEventListener('keydown', onPlayheadLockKey);
+    return () => window.removeEventListener('keydown', onPlayheadLockKey);
+  }, [confirm, glossaryOpen, rateMenuOpen, reviewOpen, togglePlayheadLock]);
 
   const saveLabel = saving === 'saving'
     ? t('editor.saving')
@@ -1333,6 +1355,8 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
             activeId={activeCue?.id ?? null}
             currentMs={currentMs}
             playing={playing}
+            playheadLocked={playheadLocked}
+            onTogglePlayheadLock={togglePlayheadLock}
             revealTick={timelineRevealTick}
             onChangeTime={updateCueTiming}
             onSelect={selectCue}

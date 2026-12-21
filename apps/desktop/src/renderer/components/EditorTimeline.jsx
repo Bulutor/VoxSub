@@ -70,6 +70,8 @@ export default function EditorTimeline({
   activeId,
   currentMs,
   playing = false,
+  playheadLocked = false,
+  onTogglePlayheadLock,
   revealTick,
   videoFile,
   videoName,
@@ -88,6 +90,7 @@ export default function EditorTimeline({
   const defaultZoomRef = useRef(false);
   const pagingRef = useRef(null);
   const currentMsRef = useRef(currentMs);
+  const playheadClickRef = useRef({ inside: false, stamp: 0, doubleClick: false });
   const [viewportWidth, setViewportWidth] = useState(0);
   const [pagingTail, setPagingTail] = useState(0);
   currentMsRef.current = currentMs;
@@ -313,7 +316,7 @@ export default function EditorTimeline({
     setSnapMs(null);
     if (drag.moved && drag.live) {
       onChangeTime(drag.id, drag.live);
-    } else {
+    } else if (!playheadLocked) {
       onSeek(cue.startMs, { pause: true });
     }
   };
@@ -446,6 +449,30 @@ export default function EditorTimeline({
     const step = event.shiftKey ? 1000 : 100;
     const delta = event.key === 'ArrowRight' ? step : -step;
     onSeek(Math.max(0, Math.min(totalMs, Math.round(currentMs) + delta)), { pause: true });
+  };
+
+  const onPlayheadHitPointerDown = (event) => {
+    const handle = event.currentTarget.parentElement?.querySelector('.ed-playhead-handle');
+    if (!handle) return;
+    const rect = handle.getBoundingClientRect();
+    const inside = event.clientX >= rect.left && event.clientX <= rect.right
+      && event.clientY >= rect.top && event.clientY <= rect.bottom;
+    const stamp = performance.now();
+    const previous = playheadClickRef.current;
+    playheadClickRef.current = {
+      inside,
+      stamp,
+      doubleClick: inside && previous.inside && stamp - previous.stamp <= 500,
+    };
+  };
+
+  const onPlayheadDoubleClick = (event) => {
+    const click = playheadClickRef.current;
+    if (!click.doubleClick || performance.now() - click.stamp > 500) return;
+    event.preventDefault();
+    event.stopPropagation();
+    playheadClickRef.current = { ...click, doubleClick: false };
+    onTogglePlayheadLock?.();
   };
 
   const trackClick = (event) => {
@@ -627,10 +654,12 @@ export default function EditorTimeline({
             />
           )}
           <div
-            className="ed-playhead"
+            className={`ed-playhead${playheadLocked ? ' locked' : ''}`}
             style={{ left: Math.max(0, currentMs * pxPerMs) }}
             role="slider"
             aria-label={t('editor.timeline')}
+            title={t(playheadLocked ? 'editor.unlockPlayheadHint' : 'editor.lockPlayheadHint')}
+            data-locked={playheadLocked ? 'true' : 'false'}
             aria-valuemin={0}
             aria-valuemax={Math.round(totalMs)}
             aria-valuenow={Math.round(Math.max(0, Math.min(totalMs, currentMs)))}
@@ -638,8 +667,13 @@ export default function EditorTimeline({
             onPointerDown={startPlayheadDrag}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={onPlayheadKeyDown}
+            onDoubleClick={onPlayheadDoubleClick}
           >
-            <span className="ed-playhead-hit" />
+            <span
+              className="ed-playhead-hit"
+              title={t(playheadLocked ? 'editor.unlockPlayheadHint' : 'editor.lockPlayheadHint')}
+              onPointerDown={onPlayheadHitPointerDown}
+            />
             <span className="ed-playhead-handle" />
             <span className="ed-playhead-line" />
           </div>
