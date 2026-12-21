@@ -240,14 +240,6 @@ export default function Composer({
       <label className="check">
         <input
           type="checkbox"
-          checked={form.bilingual}
-          onChange={(e) => onChange('bilingual', e.target.checked)}
-        />
-        <span>{t('composer.bilingual')}</span>
-      </label>
-      <label className="check">
-        <input
-          type="checkbox"
           checked={form.asrGapFill !== false}
           onChange={(e) => onChange('asrGapFill', e.target.checked)}
         />

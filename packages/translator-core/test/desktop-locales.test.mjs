@@ -60,9 +60,13 @@ test('new timeline and subtitle-style labels exist in every locale', () => {
     'resizeColumns', 'resizeColumnsHint', 'resizeTimeline', 'resizeTimelineHint',
     'playbackRate', 'playbackRateHint', 'seekStep', 'seekStepHint', 'shortcutHint',
     'lockPlayheadHint', 'unlockPlayheadHint',
+    'layerUp', 'layerDown', 'centerFollowLabel', 'centerFollowHint', 'noRoomForCue',
+    'exportSelectHint', 'exportMetadata', 'exportConfigFile', 'exportManifestFile',
+    'exportSelectable', 'exportCancel',
   ];
   const requiredStyle = [
     'slotLabel', 'slotSource', 'slotTarget', 'sourceAbove', 'sourceAboveHint', 'enableSourceFirst',
+    'applyPositionToAll', 'appliedToAllNotice',
   ];
   for (const locale of LOCALES) {
     const json = JSON.parse(readLocale(locale));
@@ -80,6 +84,9 @@ test('new timeline and subtitle-style labels exist in every locale', () => {
     assert.ok(json.editor.timelineKeyHint.includes('Ctrl+Alt'), `${locale}: timeline hint must mention the end-align shortcut`);
     assert.ok(json.editor.timelineKeyHint.includes('Ctrl+←/→'), `${locale}: timeline hint must show Ctrl+arrow for moving a cue`);
     assert.ok(json.editor.timelineKeyHint.includes('J'), `${locale}: timeline hint must mention the playhead pin key`);
+    assert.ok(json.editor.timelineKeyHint.includes('K') && json.editor.timelineKeyHint.includes('G'), `${locale}: timeline hint must mention K center and G follow`);
+    assert.equal(typeof json.artifact.bilingual_hardsub_video, 'string', `${locale}: bilingual video label`);
+    assert.ok(json.artifact.bilingual_hardsub_video.trim().length > 0, `${locale}: bilingual video label is empty`);
     assert.notEqual(json.editor.lockPlayheadHint, json.editor.unlockPlayheadHint, `${locale}: pinned and released hints must differ`);
     assert.equal(Object.keys(json.subtitleStyle.presets).length, 9);
     assert.equal(Object.keys(json.subtitleStyle.positionPoints).length, 9);

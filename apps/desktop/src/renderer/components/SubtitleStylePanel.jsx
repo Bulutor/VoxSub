@@ -89,6 +89,9 @@ export default function SubtitleStylePanel({
   onResetStyle,
   onResetPosition,
   onBottomCenter,
+  slotPosition,
+  onPositionChange,
+  onApplyPositionToAll,
   burnMode,
 }) {
   const { t } = useTranslation();
@@ -96,6 +99,7 @@ export default function SubtitleStylePanel({
   const sourceVisible = style.showSourceSubtitle === true;
   const currentSlot = slot === 'source' && sourceVisible ? 'source' : 'target';
   const slotStyle = currentSlot === 'source' ? style.sourceStyle : style;
+  const position = slotPosition ?? { positionX: slotStyle.positionX, positionY: slotStyle.positionY };
   const slotName = t(currentSlot === 'source' ? 'subtitleStyle.slotSource' : 'subtitleStyle.slotTarget');
 
   return (
@@ -303,8 +307,8 @@ export default function SubtitleStylePanel({
           <div className="ed-position-layout">
             <div className="ed-position-grid" role="group" aria-label={t('subtitleStyle.positionGrid')}>
               {POSITION_POINTS.map((point) => {
-                const active = Math.abs(slotStyle.positionX - point.x) < 0.05
-                  && Math.abs(slotStyle.positionY - point.y) < 0.05;
+                const active = Math.abs(position.positionX - point.x) < 0.05
+                  && Math.abs(position.positionY - point.y) < 0.05;
                 const label = t(`subtitleStyle.positionPoints.${point.key}`);
                 return (
                   <button
@@ -314,7 +318,7 @@ export default function SubtitleStylePanel({
                     aria-label={label}
                     aria-pressed={active}
                     title={label}
-                    onClick={() => onChange({ positionX: point.x, positionY: point.y })}
+                    onClick={() => onPositionChange({ positionX: point.x, positionY: point.y })}
                   >
                     <i />
                   </button>
@@ -325,21 +329,21 @@ export default function SubtitleStylePanel({
               <div className="ed-position-fields">
                 <StyleNumberField
                   label="X"
-                  value={slotStyle.positionX}
+                  value={position.positionX}
                   min={0}
                   max={100}
                   step={0.5}
                   suffix="%"
-                  onCommit={(value) => onChange({ positionX: value })}
+                  onCommit={(value) => onPositionChange({ positionX: value })}
                 />
                 <StyleNumberField
                   label="Y"
-                  value={slotStyle.positionY}
+                  value={position.positionY}
                   min={0}
                   max={100}
                   step={0.5}
                   suffix="%"
-                  onCommit={(value) => onChange({ positionY: value })}
+                  onCommit={(value) => onPositionChange({ positionY: value })}
                 />
               </div>
               <div className="ed-position-actions">
@@ -348,6 +352,9 @@ export default function SubtitleStylePanel({
                 </button>
                 <button type="button" className="btn small ghost" onClick={onResetPosition}>
                   {t('subtitleStyle.resetPosition')}
+                </button>
+                <button type="button" className="btn small ghost ed-apply-position" onClick={onApplyPositionToAll}>
+                  {t('subtitleStyle.applyPositionToAll')}
                 </button>
               </div>
             </div>

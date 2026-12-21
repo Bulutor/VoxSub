@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { formatClock, formatTick } from '../time';
 import {
@@ -68,15 +69,20 @@ export default function EditorTimeline({
   durationMs,
   selectedId,
   activeId,
+  activeIds,
   currentMs,
   playing = false,
   playheadLocked = false,
   onTogglePlayheadLock,
+  centerTick = 0,
+  centerFollow = false,
+  onToggleCenterFollow,
   revealTick,
   videoFile,
   videoName,
   onChangeTime,
   onSelect,
+  onAdjustCueLayer,
   onSeek,
 }) {
   const { t } = useTranslation();
@@ -84,7 +90,9 @@ export default function EditorTimeline({
   const [preview, setPreview] = useState(null);
   const [snapMs, setSnapMs] = useState(null);
   const [thumbnailState, setThumbnailState] = useState({ status: 'idle', frames: [] });
+  const [cueMenu, setCueMenu] = useState(null);
   const scrollRef = useRef(null);
+  const menuRef = useRef(null);
   const dragRef = useRef(null);
   const playheadDragRef = useRef(null);
   const defaultZoomRef = useRef(false);
@@ -94,6 +102,9 @@ export default function EditorTimeline({
   const [viewportWidth, setViewportWidth] = useState(0);
   const [pagingTail, setPagingTail] = useState(0);
   currentMsRef.current = currentMs;
+  const activeLookup = useMemo(() => new Set(
+    Array.isArray(activeIds) ? activeIds : (activeId ? [activeId] : []),
+  ), [activeId, activeIds]);
 
   const totalMs = useMemo(() => {
     const last = cues.reduce((max, cue) => Math.max(max, cue.endMs), 0);
@@ -136,6 +147,18 @@ export default function EditorTimeline({
   }, [zoom, totalMs]);
   const minorMs = useMemo(() => minorTickStep(tickStep(zoom), zoom), [zoom]);
 
+  const centerPlayhead = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const line = el.querySelector('.ed-playhead-line');
+    if (!line) return;
+    const viewport = el.getBoundingClientRect();
+    const lineRect = line.getBoundingClientRect();
+    const delta = (lineRect.left + lineRect.width / 2) - (viewport.left + viewport.width / 2);
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    el.scrollLeft = Math.max(0, Math.min(maxScroll, el.scrollLeft + delta));
+  };
+
   useEffect(() => {
     if (defaultZoomRef.current || !cues.length) return;
     defaultZoomRef.current = true;
@@ -143,10 +166,40 @@ export default function EditorTimeline({
   }, [cues]);
 
   useEffect(() => {
-    if (!selectedId) return;
+    if (!selectedId || centerFollow) return;
     const el = scrollRef.current?.querySelector(`[data-cue="${selectedId}"]`);
     if (el) el.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
   }, [selectedId, revealTick]);
+
+  useEffect(() => {
+    if (!centerFollow) return;
+    centerPlayhead();
+  }, [centerFollow, currentMs, pxPerMs, viewportWidth, totalMs]);
+
+  useEffect(() => {
+    if (centerTick > 0) centerPlayhead();
+  }, [centerTick]);
+
+  useEffect(() => {
+    if (!cueMenu) return undefined;
+    const close = (event) => {
+      if (event?.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      setCueMenu(null);
+    };
+    const closeOnKey = (event) => {
+      if (event.key === 'Escape') setCueMenu(null);
+    };
+    window.addEventListener('pointerdown', close, true);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', closeOnKey);
+    return () => {
+      window.removeEventListener('pointerdown', close, true);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', closeOnKey);
+    };
+  }, [cueMenu]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -165,7 +218,7 @@ export default function EditorTimeline({
   }, [zoom, viewportWidth, totalMs]);
 
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || centerFollow) return;
     pagingRef.current = null;
     if (viewportWidth <= 0) return;
     const el = scrollRef.current;
@@ -182,10 +235,10 @@ export default function EditorTimeline({
     const pageCount = Math.max(1, Math.ceil((endPx - origin) / pageWidth));
     pagingRef.current = { origin, pageWidth };
     setPagingTail(Math.max(0, origin + pageCount * pageWidth - baseWidth));
-  }, [playing, zoom, viewportWidth, totalMs]);
+  }, [centerFollow, playing, zoom, viewportWidth, totalMs]);
 
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || centerFollow) return;
     const el = scrollRef.current;
     let page = pagingRef.current;
     if (!el || !page) return;
@@ -202,7 +255,7 @@ export default function EditorTimeline({
     const pageIndex = Math.floor(Math.max(0, x) / page.pageWidth);
     const target = page.origin + pageIndex * page.pageWidth;
     if (Math.abs(el.scrollLeft - target) >= 0.5) el.scrollLeft = target;
-  }, [currentMs, playing, pxPerMs, pagingTail, viewportWidth, totalMs]);
+  }, [centerFollow, currentMs, playing, pxPerMs, pagingTail, viewportWidth, totalMs]);
 
   useEffect(() => {
     if (!videoFile || !roundedVideoDurationMs) {
@@ -356,6 +409,20 @@ export default function EditorTimeline({
     onSelect(cue.id, { seek: false, revealList: true });
   };
 
+  const openCueMenu = (event, cue) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onSelect?.(cue.id, { seek: false });
+    setSnapMs(null);
+    const width = 132;
+    const height = 78;
+    setCueMenu({
+      id: cue.id,
+      x: Math.max(4, Math.min(Math.max(4, window.innerWidth - width - 4), event.clientX)),
+      y: Math.max(4, Math.min(Math.max(4, window.innerHeight - height - 4), event.clientY)),
+    });
+  };
+
   const timeAtClientX = (clientX) => {
     const inner = scrollRef.current?.querySelector('.ed-timeline-inner');
     if (!inner) return 0;
@@ -486,6 +553,7 @@ export default function EditorTimeline({
   };
 
   return (
+    <>
     <section className="ed-timeline">
       <div className="ed-timeline-bar">
         <span className="ed-timeline-title">{t('editor.timeline')}</span>
@@ -497,6 +565,16 @@ export default function EditorTimeline({
           <span><i className="ed-legend-dot target" />{t('editor.trackTarget')}</span>
         </span>
         <span className="ed-timeline-hint">{t('editor.timelineHint')}</span>
+        <button
+          type="button"
+          className={`ed-center-follow${centerFollow ? ' on' : ''}`}
+          aria-pressed={centerFollow}
+          title={t('editor.centerFollowHint')}
+          data-center-follow={centerFollow ? 'true' : 'false'}
+          onClick={() => onToggleCenterFollow?.()}
+        >
+          {t('editor.centerFollowLabel')}
+        </button>
         {selectedCue && (
           <span className="ed-timing-gaps mono">
             {selectedGaps.beforeMs !== null && (
@@ -572,7 +650,7 @@ export default function EditorTimeline({
                         const compact = !showText;
                         const states = [
                           selectedId === cue.id ? 'selected' : '',
-                          activeId === cue.id ? 'active' : '',
+                          activeLookup.has(cue.id) ? 'active' : '',
                           empty ? 'empty' : '',
                           cue.fallback ? 'fallback' : '',
                           cue.edited ? 'edited' : '',
@@ -590,6 +668,7 @@ export default function EditorTimeline({
                             onPointerUp={(event) => endDrag(event, cue)}
                             onPointerCancel={cancelDrag}
                             onClick={(event) => event.stopPropagation()}
+                            onContextMenu={(event) => openCueMenu(event, cue)}
                             onKeyDown={(event) => onCueKeyDown(event, cue)}
                             tabIndex={selectedId === cue.id ? 0 : -1}
                             title={`${index + 1}. ${sourceText}\n${targetText || t('editor.empty')}\n${t('editor.timelineKeyHint')}`}
@@ -685,5 +764,41 @@ export default function EditorTimeline({
         </div>
       </div>
     </section>
+    {cueMenu && createPortal(
+      <div
+        ref={menuRef}
+        className="ed-cue-menu"
+        role="menu"
+        style={{ left: cueMenu.x, top: cueMenu.y }}
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          className="ed-cue-menu-item"
+          onClick={() => {
+            onAdjustCueLayer?.(cueMenu.id, 1);
+            setCueMenu(null);
+          }}
+        >
+          <span aria-hidden="true">↑</span>
+          {t('editor.layerUp')}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="ed-cue-menu-item"
+          onClick={() => {
+            onAdjustCueLayer?.(cueMenu.id, -1);
+            setCueMenu(null);
+          }}
+        >
+          <span aria-hidden="true">↓</span>
+          {t('editor.layerDown')}
+        </button>
+      </div>,
+      document.body,
+    )}
+    </>
   );
 }

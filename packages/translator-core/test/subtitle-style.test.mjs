@@ -1,13 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  anchorSourcePosition,
   applySubtitleStylePreset,
   assColor,
   buildAss,
+  defaultCuePosition,
   defaultSubtitleStyle,
   escapeAssText,
   formatAssTime,
+  hydrateCuePlacement,
   isSubtitleStylePresetActive,
+  normalizeCueLayer,
+  normalizeCuePosition,
   normalizeSubtitleStyle,
 } from '../src/subtitle-style.mjs';
 
@@ -114,4 +119,44 @@ test('buildAss writes global typography, explicit position and ordered events', 
   assert.ok(ass.includes('Dialogue: 0,0:00:00.30,0:00:07.00,Default,,0,0,0,,{\\an5\\pos(138.24,80.64)}第一行\\N第二行'));
   assert.ok(ass.indexOf('第一行') < ass.indexOf('later'));
   assert.ok(!ass.includes('Dialogue: 0,0:00:07.00'));
+});
+
+test('per-cue positions, source anchoring, hydration and multi-layer ASS events', () => {
+  const style = normalizeSubtitleStyle({
+    showSourceSubtitle: true,
+    positionX: 30,
+    positionY: 40,
+    sourceStyle: { positionX: 20, positionY: 25 },
+  }, { lang: 'zh', preset: 'landscape' });
+  const first = hydrateCuePlacement({
+    id: 'a', startMs: 0, endMs: 3000, sourceText: 'srcA', targetText: 'A',
+    position: { x: 78, y: 22, sourceX: 70, sourceY: 12 }, layer: 0,
+  }, style);
+  const second = hydrateCuePlacement({
+    id: 'b', startMs: 1000, endMs: 3000, sourceText: 'srcB', targetText: 'B', layer: 1,
+  }, style);
+  assert.deepEqual(first.position, { x: 78, y: 22, sourceX: 70, sourceY: 12 });
+  assert.deepEqual(second.position, defaultCuePosition(style));
+  assert.equal(second.layer, 1);
+  assert.deepEqual(normalizeCuePosition({ x: 140, y: -5, sourceX: 'x', sourceY: 99.5 }), {
+    x: 100, y: 0, sourceX: 100, sourceY: 99.5,
+  });
+  assert.equal(normalizeCueLayer(1400), 999);
+  assert.equal(normalizeCueLayer(-1400), -999);
+  assert.equal(normalizeCueLayer('bad'), 0);
+  assert.deepEqual(anchorSourcePosition(first.position), { x: 78, y: 22, sourceX: 78, sourceY: 11 });
+
+  const ass = buildAss([first, second], style);
+  assert.ok(ass.includes('Dialogue: 0,0:00:00.00,0:00:03.00,Source,,0,0,0,,{\\an5\\pos(268.80,34.56)}srcA'));
+  assert.ok(ass.includes('Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\\an5\\pos(299.52,63.36)}A'));
+  assert.ok(ass.includes('Dialogue: 1,0:00:01.00,0:00:03.00,Source,,0,0,0,,{\\an5\\pos(76.80,72.00)}srcB'));
+  assert.ok(ass.includes('Dialogue: 1,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an5\\pos(115.20,115.20)}B'));
+
+  // Negative layers are shifted together so the largest layer still draws on top.
+  const layered = buildAss([
+    { id: 'low', startMs: 0, endMs: 1000, targetText: 'LOW', layer: -2 },
+    { id: 'high', startMs: 0, endMs: 1000, targetText: 'HIGH', layer: 0 },
+  ], style);
+  assert.ok(layered.includes('Dialogue: 0,0:00:00.00,0:00:01.00,Default'));
+  assert.ok(layered.includes('Dialogue: 2,0:00:00.00,0:00:01.00,Default'));
 });

@@ -8,6 +8,11 @@ import { runJob, prepareJob, exportJob } from './job.mjs';
 
 export { runJob, prepareJob, exportJob };
 export {
+  EXPORT_ARTIFACT_KEYS,
+  DEFAULT_EXPORT_ARTIFACT_KEYS,
+  normalizeExportSelection,
+} from './export-options.mjs';
+export {
   readTranslationDraft,
   readMachineDraft,
   saveTranslationDraft,
@@ -255,6 +260,7 @@ export class JobQueue extends EventEmitter {
       const result = await this.exporter(jobDir, {
         signal: controller.signal,
         allowEmpty: Boolean(options.allowEmpty),
+        artifacts: options.artifacts,
         onProgress: (event) => {
           job.stage = event.stage ?? job.stage;
           job.progress = event.percent ?? job.progress;

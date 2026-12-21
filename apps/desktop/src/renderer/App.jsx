@@ -23,7 +23,6 @@ const DEFAULT_FORM = {
   asrDevice: 'auto',
   keepAlive: '2h',
   preheatScope: 'task',
-  bilingual: false,
   asrGapFill: true,
   glossary: '',
 };
@@ -415,7 +414,6 @@ export default function App() {
         burnMode: form.burn,
         encoder: form.encoder,
         stylePreset: form.stylePreset,
-        bilingual: form.bilingual,
         asrGapFill: form.asrGapFill,
         glossary: form.glossary,
         asrModel: form.asrModel,

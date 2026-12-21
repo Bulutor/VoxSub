@@ -276,7 +276,8 @@
     "translated_subtitle": "翻译 SRT",
     "bilingual_subtitle": "双语 SRT",
     "job_config": "翻译配置",
-    "openFolder": "打开文件夹"
+    "openFolder": "打开文件夹",
+    "bilingual_hardsub_video": "双语视频"
   },
   "hint": {
     "started": "任务已加入队列，正在准备……",
@@ -480,7 +481,7 @@
     "trackSource": "原语言",
     "trackTarget": "译文",
     "timelineHint": "拖色块移动 · 拖两端改起止 · 允许留白 · 吸附播放头/整秒/相邻边缘",
-    "timelineKeyHint": "方向键：视频快退/快进（按控制条步进）\nCtrl+←/→：移动字幕条 100ms · Shift+←/→：改结束 · Alt+←/→：改开始\nCtrl+Shift+←/→：开头对齐竖线（竖线在左按 ←，在右按 →）\nCtrl+Alt+←/→：结尾对齐竖线（竖线在左按 ←，在右按 →）\nJ 或双击播放头线头：固定/解锁竖线（固定后点击字幕条不回跳；其他定位/播放照常移动竖线）",
+    "timelineKeyHint": "方向键：视频快退/快进（按控制条步进）\nCtrl+←/→：移动字幕条 100ms · Shift+←/→：改结束 · Alt+←/→：改开始\nCtrl+Shift+←/→：开头对齐竖线（竖线在左按 ←，在右按 →）\nCtrl+Alt+←/→：结尾对齐竖线（竖线在左按 ←，在右按 →）\nJ 或双击播放头线头：固定/解锁竖线（固定后点击字幕条不回跳；其他定位/播放照常移动竖线）\nK：当前播放头竖线居中到时间轴（不改时间） · G：开启/关闭持续居中跟随\n时间轴字幕条：右键可上浮/下沉一层（时间重叠时越靠上层越在上方）",
     "gapBefore": "前留白 {{ms}} ms",
     "gapAfter": "后留白 {{ms}} ms",
     "zoomLevel": "时间轴缩放",
@@ -534,11 +535,22 @@
       "line_overflow": "行数超限",
       "tag_missing": "标签缺失"
     },
-    "splitTooShort": "时间过短，无法拆分"
+    "splitTooShort": "时间过短，无法拆分",
+    "layerUp": "上浮",
+    "layerDown": "下沉",
+    "exportSelectHint": "选择要生成的产物（可多选；至少选一项）",
+    "exportMetadata": "元数据（始终生成）",
+    "exportConfigFile": "00_翻译配置.md",
+    "exportManifestFile": "manifest.json",
+    "exportSelectable": "可选产物（可多选）",
+    "exportCancel": "取消",
+    "centerFollowLabel": "G 居中跟随",
+    "centerFollowHint": "按 G 开启/关闭持续居中跟随；按 K 一次性将当前竖线居中。",
+    "noRoomForCue": "下一条字幕前没有足够空隙，无法插入新字幕"
   },
   "subtitleStyle": {
     "title": "字幕样式",
-    "scope": "范围：{{slot}} · 应用到全部字幕",
+    "scope": "当前档位：{{slot}} · 样式全局生效，位置逐条独立",
     "slotLabel": "字幕档位",
     "slotSource": "原文",
     "slotTarget": "译文",
@@ -559,9 +571,9 @@
     "positionGrid": "字幕位置",
     "bottomCenter": "底部居中",
     "resetPosition": "重置位置",
-    "positionHint": "在预览中直接拖动{{slot}}；靠近九宫格参考点会自动吸附，方向键可微调（Shift 每次 5%）。",
-    "softNote": "当前任务为软字幕：样式和位置不会写入软字幕。只有硬字幕视频使用这套设置（包括原文副字幕），SRT 保持不变。",
-    "exportNote": "用于预览与硬字幕成片；原语言轨道、SRT 和软字幕保持原样。关闭「译文上方显示原文」后，原文不会被烧录进成片。生成文件后生效。",
+    "positionHint": "在预览中拖动当前字幕的{{slot}}，或用方向键微调（Shift 每次 5%）；「应用到所有字幕」只复制当前档位的位置。",
+    "softNote": "当前任务为软字幕：样式和逐条位置不会写入软字幕。只有硬字幕视频使用这套设置（包括原文副字幕和双语视频），SRT 保持不变。",
+    "exportNote": "字体、颜色等样式全局生效；位置逐条独立（X/Y 只改当前选中的字幕），层级决定时间重叠时谁在上层。用于预览与硬字幕成片（含双语视频）；原语言轨道、SRT 和软字幕保持原样。关闭「译文上方显示原文」后，原文不会烧录进普通译文视频，但双语视频始终同时烧录原文和译文。生成文件后生效。",
     "presets": {
       "title": "预设样式",
       "classic": "经典白",
@@ -583,7 +595,9 @@
       "bottomLeft": "左下",
       "bottom": "下中",
       "bottomRight": "右下"
-    }
+    },
+    "applyPositionToAll": "应用到所有字幕",
+    "appliedToAllNotice": "已把当前字幕的当前档位位置应用到全部字幕。"
   },
   "preview": {
     "title": "产物预览",

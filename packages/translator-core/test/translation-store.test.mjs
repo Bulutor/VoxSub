@@ -180,3 +180,33 @@ test('draft style round-trips, survives cue-only saves and legacy drafts get def
   assert.equal(migrated.style.positionX, 50);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('legacy cues hydrate per-cue positions, and position/layer survive a cue-only save', () => {
+  const dir = tempJob();
+  try {
+    createTranslationDraft(dir, {
+      jobId: 'job-placement',
+      targetLang: 'zh',
+      style: {
+        showSourceSubtitle: true,
+        positionX: 37,
+        positionY: 41,
+        sourceStyle: { positionX: 33, positionY: 21 },
+      },
+      cues: [{ id: 'c1', startMs: 0, endMs: 1000, sourceText: 'Hi', targetText: '嗨' }],
+    });
+    let doc = readTranslationDraft(dir);
+    assert.deepEqual(doc.cues[0].position, { x: 37, y: 41, sourceX: 33, sourceY: 21 });
+    assert.equal(doc.cues[0].layer, 0);
+    saveTranslationDraft(dir, [{
+      ...doc.cues[0],
+      position: { x: 55.5, y: 12.3, sourceX: 44.4, sourceY: 9.9 },
+      layer: 3,
+    }]);
+    doc = readTranslationDraft(dir);
+    assert.deepEqual(doc.cues[0].position, { x: 55.5, y: 12.3, sourceX: 44.4, sourceY: 9.9 });
+    assert.equal(doc.cues[0].layer, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

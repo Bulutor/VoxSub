@@ -1937,12 +1937,17 @@ ipcMain.handle('job:export', async (_event, payload) => {
   const q = await initQueue();
   const job = q.get(id);
   if (!job) throw new Error('job not found');
+  const queueCore = await loadQueueCore();
   if (Array.isArray(payload?.cues)) {
-    const { saveTranslationDraft } = await loadQueueCore();
+    const { saveTranslationDraft } = queueCore;
     const hasStyle = Object.prototype.hasOwnProperty.call(payload, 'style');
     saveTranslationDraft(jobDirOf(job), payload.cues, hasStyle ? payload.style : undefined);
   }
-  await q.startExport(id, { allowEmpty: Boolean(payload?.allowEmpty) });
+  const artifacts = Array.isArray(payload?.artifacts)
+    ? queueCore.normalizeExportSelection(payload.artifacts)
+    : [...queueCore.DEFAULT_EXPORT_ARTIFACT_KEYS];
+  if (!artifacts.length) throw new Error('请至少选择一种要生成的产物');
+  await q.startExport(id, { allowEmpty: Boolean(payload?.allowEmpty), artifacts });
   return { ok: true };
 });
 

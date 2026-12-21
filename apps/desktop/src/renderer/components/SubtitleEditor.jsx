@@ -14,13 +14,18 @@ import GlossaryUnify from './GlossaryUnify';
 import SubtitlePreviewOverlay from './SubtitlePreviewOverlay';
 import SubtitleStylePanel from './SubtitleStylePanel';
 import VideoRateMenu from './VideoRateMenu';
+import ExportArtifactsDialog from './ExportArtifactsDialog';
 import { formatClock, parseClock } from '../time';
-import { validateCueTiming } from '../subtitleTiming';
+import { MIN_CUE_MS, pickNeighborAfterDelete, validateCueTiming } from '../subtitleTiming';
 import {
+  anchorSourcePosition,
   applySubtitleSlotPreset,
+  defaultCuePosition,
   defaultSubtitleStyle,
+  normalizeCueLayer,
   setSourceSubtitleAbove,
 } from '../../../../../packages/translator-core/src/subtitle-style.mjs';
+import { DEFAULT_EXPORT_ARTIFACT_KEYS } from '../../../../../packages/translator-core/src/export-options.mjs';
 import {
   DEFAULT_PLAYBACK_RATE,
   DEFAULT_SEEK_STEP_MS,
@@ -248,7 +253,11 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const [playbackRate, setPlaybackRate] = useState(DEFAULT_PLAYBACK_RATE);
   const [rateMenuOpen, setRateMenuOpen] = useState(false);
   const [playheadLocked, setPlayheadLocked] = useState(false);
+  const [centerTick, setCenterTick] = useState(0);
+  const [centerFollow, setCenterFollow] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportSelection, setExportSelection] = useState(() => [...DEFAULT_EXPORT_ARTIFACT_KEYS]);
   const [confirm, setConfirm] = useState(null);
   const [review, setReview] = useState({ exists: false });
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -296,6 +305,11 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     setPlaybackRate(DEFAULT_PLAYBACK_RATE);
     setRateMenuOpen(false);
     setPlayheadLocked(false);
+    setCenterTick(0);
+    setCenterFollow(false);
+    setExportDialogOpen(false);
+    setExportSelection([...DEFAULT_EXPORT_ARTIFACT_KEYS]);
+    setConfirm(null);
     setStage({ left: 0, top: 0, width: 0, height: 0 });
     window.voxsub.getTranslation(jobId)
       .then((data) => {
@@ -446,26 +460,76 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     bump();
   }, [activeSlot, bump, doc?.stylePreset, doc?.targetLang]);
 
+  const updateCuePosition = useCallback((cueId, slot, patch) => {
+    if (!cueId) return;
+    const fallback = styleRef.current ? defaultCuePosition(styleRef.current) : null;
+    setCues((prev) => prev.map((cue) => {
+      if (cue.id !== cueId) return cue;
+      const current = cue.position ?? fallback;
+      if (!current) return cue;
+      const position = slot === 'source'
+        ? {
+          ...current,
+          sourceX: patch.positionX ?? current.sourceX,
+          sourceY: patch.positionY ?? current.sourceY,
+        }
+        : {
+          ...current,
+          x: patch.positionX ?? current.x,
+          y: patch.positionY ?? current.y,
+        };
+      return { ...cue, position };
+    }));
+    bump();
+  }, [bump]);
+
+  const updateActiveSlotPosition = useCallback((patch) => {
+    if (selectedId) updateCuePosition(selectedId, activeSlot, patch);
+  }, [activeSlot, selectedId, updateCuePosition]);
+
   const resetPosition = useCallback(() => {
     const prev = styleRef.current;
-    if (!prev) return;
+    const cue = cuesRef.current.find((item) => item.id === selectedId);
+    if (!prev || !cue) return;
+    const position = cue.position ?? defaultCuePosition(prev);
     if (activeSlot === 'source') {
-      const next = setSourceSubtitleAbove(prev, true, {
-        lang: doc?.targetLang,
-        preset: doc?.stylePreset,
-      });
-      styleRef.current = next;
-      setStyle(next);
-      bump();
+      const next = anchorSourcePosition(position);
+      updateCuePosition(cue.id, 'source', { positionX: next.sourceX, positionY: next.sourceY });
       return;
     }
     const defaults = defaultSubtitleStyle(doc?.targetLang, doc?.stylePreset);
-    updateSlotStyle('target', { positionX: defaults.positionX, positionY: defaults.positionY });
-  }, [activeSlot, bump, doc?.stylePreset, doc?.targetLang, updateSlotStyle]);
+    updateCuePosition(cue.id, 'target', { positionX: defaults.positionX, positionY: defaults.positionY });
+  }, [activeSlot, doc?.stylePreset, doc?.targetLang, selectedId, updateCuePosition]);
 
   const bottomCenter = useCallback(() => {
-    updateSlotStyle(activeSlot, { positionX: 50, positionY: 88 });
-  }, [activeSlot, updateSlotStyle]);
+    updateActiveSlotPosition({ positionX: 50, positionY: 88 });
+  }, [updateActiveSlotPosition]);
+
+  const applyPositionToAll = useCallback(() => {
+    const prevStyle = styleRef.current;
+    if (!prevStyle || !selectedId) return;
+    const selected = cuesRef.current.find((item) => item.id === selectedId);
+    if (!selected) return;
+    const source = selected.position ?? defaultCuePosition(prevStyle);
+    const nextCues = cuesRef.current.map((cue) => {
+      const position = cue.position ?? defaultCuePosition(prevStyle);
+      return {
+        ...cue,
+        position: activeSlot === 'source'
+          ? { ...position, sourceX: source.sourceX, sourceY: source.sourceY }
+          : { ...position, x: source.x, y: source.y },
+      };
+    });
+    cuesRef.current = nextCues;
+    setCues(nextCues);
+    const nextStyle = activeSlot === 'source'
+      ? { ...prevStyle, sourceStyle: { ...prevStyle.sourceStyle, positionX: source.sourceX, positionY: source.sourceY } }
+      : { ...prevStyle, positionX: source.x, positionY: source.y };
+    styleRef.current = nextStyle;
+    setStyle(nextStyle);
+    bump();
+    setNotice(t('subtitleStyle.appliedToAllNotice'));
+  }, [activeSlot, bump, selectedId, t]);
 
   const toggleSourceSubtitle = useCallback((enabled) => {
     const prev = styleRef.current;
@@ -474,6 +538,14 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
       lang: doc?.targetLang,
       preset: doc?.stylePreset,
     });
+    if (enabled) {
+      const nextCues = cuesRef.current.map((cue) => ({
+        ...cue,
+        position: anchorSourcePosition(cue.position ?? defaultCuePosition(prev)),
+      }));
+      cuesRef.current = nextCues;
+      setCues(nextCues);
+    }
     styleRef.current = next;
     setStyle(next);
     setActiveSlot(enabled ? 'source' : 'target');
@@ -827,16 +899,26 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   }, [bump]);
 
   const insertCue = useCallback((id) => {
+    const list = cuesRef.current;
+    const at = list.findIndex((item) => item.id === id);
+    const anchor = list[at] ?? list[list.length - 1];
+    const start = anchor ? anchor.endMs : 0;
+    const nextStart = list[at + 1]?.startMs;
+    if (nextStart !== undefined && nextStart - start < MIN_CUE_MS) {
+      setError(t('editor.noRoomForCue'));
+      return;
+    }
     setCues((prev) => {
       const index = prev.findIndex((cue) => cue.id === id);
       const cue = prev[index] ?? prev[prev.length - 1];
-      const start = cue ? cue.endMs : 0;
-      const nextStart = prev[index + 1]?.startMs;
-      const maxEnd = nextStart && nextStart > start ? nextStart - 10 : start + 1000;
-      const end = Math.max(start + 300, Math.min(maxEnd, start + 1000));
+      const currentStart = cue ? cue.endMs : 0;
+      const followingStart = prev[index + 1]?.startMs;
+      const end = followingStart && followingStart > currentStart
+        ? Math.min(currentStart + 1000, followingStart)
+        : currentStart + 1000;
       const inserted = {
         id: makeCueId(),
-        startMs: start,
+        startMs: currentStart,
         endMs: end,
         sourceText: '',
         targetText: '',
@@ -845,26 +927,55 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
         reviewed: false,
         edited: true,
         fallback: false,
+        position: styleRef.current ? defaultCuePosition(styleRef.current) : undefined,
+        layer: 0,
       };
       return [...prev.slice(0, index + 1), inserted, ...prev.slice(index + 1)];
     });
     bump();
-  }, [bump]);
+  }, [bump, t]);
 
   const deleteCue = useCallback((id) => {
-    setCues((prev) => (prev.length <= 1 ? prev : prev.filter((cue) => cue.id !== id)));
+    const prev = cuesRef.current;
+    if (prev.length <= 1 || !prev.some((cue) => cue.id === id)) return;
+    const neighbor = selectedId === id ? pickNeighborAfterDelete(prev, id, currentMs) : null;
+    const next = prev.filter((cue) => cue.id !== id);
+    cuesRef.current = next;
+    setCues(next);
+    if (neighbor) {
+      setSelectedId(neighbor.id);
+      seek(neighbor.atMs, { pause: true });
+    }
+    bump();
+  }, [bump, currentMs, seek, selectedId]);
+
+  const adjustCueLayer = useCallback((id, delta) => {
+    const prev = cuesRef.current;
+    const cue = prev.find((item) => item.id === id);
+    if (!cue) return;
+    const currentLayer = normalizeCueLayer(cue.layer);
+    const layer = normalizeCueLayer(currentLayer + delta);
+    if (layer === currentLayer) return;
+    const next = prev.map((item) => (item.id === id ? { ...item, layer } : item));
+    cuesRef.current = next;
+    setCues(next);
     bump();
   }, [bump]);
 
-  const activeCue = useMemo(() => (
-    cues.find((cue) => currentMs >= cue.startMs && currentMs < cue.endMs) ?? null
-  ), [cues, currentMs]);
+  const activeCues = useMemo(() => cues
+    .map((cue, index) => ({ cue, index, layer: normalizeCueLayer(cue.layer) }))
+    .filter(({ cue }) => currentMs >= cue.startMs && currentMs < cue.endMs)
+    .sort((a, b) => a.layer - b.layer || a.index - b.index)
+    .map(({ cue }) => cue), [cues, currentMs]);
+  const activeKey = activeCues.map((cue) => cue.id).join('|');
+  const activeIdSet = useMemo(() => new Set(activeCues.map((cue) => cue.id)), [activeCues]);
+  const activeCue = activeCues[activeCues.length - 1] ?? null;
 
   useEffect(() => {
     if (!follow || !activeCue) return;
     const el = listRef.current?.querySelector(`[data-cue-id="${activeCue.id}"]`);
     if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [follow, activeCue?.id]);
+  }, [follow, activeKey, activeCue]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -890,7 +1001,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
 
   const invalidCue = useMemo(() => cues.find((cue) => cue.endMs <= cue.startMs), [cues]);
 
-  const doExport = useCallback(async (allowEmpty) => {
+  const doExport = useCallback(async (allowEmpty, artifacts = exportSelection) => {
     setConfirm(null);
     setExporting(true);
     setError('');
@@ -901,6 +1012,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
         allowEmpty,
         cues: cuesRef.current,
         style: styleRef.current,
+        artifacts,
       });
       onExported?.();
       onClose();
@@ -909,7 +1021,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     } finally {
       setExporting(false);
     }
-  }, [jobId, saveNow, onExported, onClose]);
+  }, [exportSelection, jobId, saveNow, onExported, onClose]);
 
   const requestExport = () => {
     if (exporting) return;
@@ -917,11 +1029,19 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
       setError(t('editor.timeInvalid', { index: cues.indexOf(invalidCue) + 1 }));
       return;
     }
+    setExportSelection([...DEFAULT_EXPORT_ARTIFACT_KEYS]);
+    setExportDialogOpen(true);
+  };
+
+  const confirmExportSelection = () => {
+    if (exporting || !exportSelection.length) return;
+    const artifacts = [...exportSelection];
+    setExportDialogOpen(false);
     if (stats.empty > 0) {
-      setConfirm({ count: stats.empty });
+      setConfirm({ count: stats.empty, artifacts });
       return;
     }
-    void doExport(false);
+    void doExport(false, artifacts);
   };
 
   const handleReviewChanged = useCallback((nextReview) => {
@@ -967,6 +1087,10 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     if (reviewOpen || glossaryOpen) return undefined;
     const onKey = (event) => {
       if (event.key !== 'Escape') return;
+      if (exportDialogOpen) {
+        setExportDialogOpen(false);
+        return;
+      }
       if (confirm) {
         setConfirm(null);
         return;
@@ -977,10 +1101,10 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [confirm, handleClose, glossaryOpen, reviewOpen]);
+  }, [confirm, exportDialogOpen, handleClose, glossaryOpen, reviewOpen]);
 
   useEffect(() => {
-    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen) return undefined;
+    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen || exportDialogOpen) return undefined;
     const onPlaybackKey = (event) => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -998,23 +1122,26 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     };
     window.addEventListener('keydown', onPlaybackKey);
     return () => window.removeEventListener('keydown', onPlaybackKey);
-  }, [confirm, glossaryOpen, rateMenuOpen, reviewOpen, seekBy, seekStepMs, togglePlayback]);
+  }, [confirm, exportDialogOpen, glossaryOpen, rateMenuOpen, reviewOpen, seekBy, seekStepMs, togglePlayback]);
 
   useEffect(() => {
-    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen) return undefined;
-    const onPlayheadLockKey = (event) => {
+    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen || exportDialogOpen) return undefined;
+    const onTimelineShortcutKey = (event) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      if (String(event.key).toLowerCase() !== 'j') return;
+      const key = String(event.key).toLowerCase();
+      if (key !== 'j' && key !== 'k' && key !== 'g') return;
       if (typeof event.target?.closest === 'function' && event.target.closest(
         'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
       )) return;
       event.preventDefault();
-      togglePlayheadLock();
+      if (key === 'j') togglePlayheadLock();
+      else if (key === 'k') setCenterTick((value) => value + 1);
+      else setCenterFollow((value) => !value);
     };
-    window.addEventListener('keydown', onPlayheadLockKey);
-    return () => window.removeEventListener('keydown', onPlayheadLockKey);
-  }, [confirm, glossaryOpen, rateMenuOpen, reviewOpen, togglePlayheadLock]);
+    window.addEventListener('keydown', onTimelineShortcutKey);
+    return () => window.removeEventListener('keydown', onTimelineShortcutKey);
+  }, [confirm, exportDialogOpen, glossaryOpen, rateMenuOpen, reviewOpen, togglePlayheadLock]);
 
   const saveLabel = saving === 'saving'
     ? t('editor.saving')
@@ -1045,6 +1172,19 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const listPaneClass = effectiveLayout.leftWidth > 0 && effectiveLayout.leftWidth < 820
     ? 'ed-list-wrap narrow'
     : 'ed-list-wrap';
+  const selectedCue = useMemo(
+    () => cues.find((cue) => cue.id === selectedId) ?? null,
+    [cues, selectedId],
+  );
+  const overlayCues = inspectorTab === 'position'
+    ? (selectedCue ? [selectedCue] : [])
+    : activeCues;
+  const selectedPosition = selectedCue?.position ?? (style ? defaultCuePosition(style) : null);
+  const activeSlotPosition = selectedPosition
+    ? (activeSlot === 'source'
+      ? { positionX: selectedPosition.sourceX, positionY: selectedPosition.sourceY }
+      : { positionX: selectedPosition.x, positionY: selectedPosition.y })
+    : { positionX: 50, positionY: 91.7 };
 
   return (
     <div className="editor-overlay" role="dialog" aria-modal="true">
@@ -1140,7 +1280,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                     cue={cue}
                     index={indexById.get(cue.id) ?? 0}
                     selected={selectedId === cue.id}
-                    active={activeCue?.id === cue.id}
+                    active={activeIdSet.has(cue.id)}
                     onSelect={selectCue}
                     onUpdate={updateCue}
                     onUpdateTime={updateCueTiming}
@@ -1221,12 +1361,13 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                   />
                 )}
                 <SubtitlePreviewOverlay
-                  cue={activeCue}
+                  cues={overlayCues}
                   style={style}
                   stage={stage}
                   interactive={inspectorTab === 'position'}
                   activeSlot={activeSlot}
-                  onPositionChange={updateSlotStyle}
+                  editableCueId={inspectorTab === 'position' ? selectedId : null}
+                  onPositionChange={updateCuePosition}
                 />
               </div>
               <div className="ed-video-controls">
@@ -1324,6 +1465,9 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
               onResetStyle={resetStyle}
               onResetPosition={resetPosition}
               onBottomCenter={bottomCenter}
+              slotPosition={activeSlotPosition}
+              onPositionChange={updateActiveSlotPosition}
+              onApplyPositionToAll={applyPositionToAll}
               burnMode={doc?.burnMode}
             />
           </aside>
@@ -1352,14 +1496,18 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
             videoFile={doc?.previewFile || ''}
             videoName={basename(doc?.input || doc?.previewFile || '')}
             selectedId={selectedId}
-            activeId={activeCue?.id ?? null}
+            activeIds={activeCues.map((cue) => cue.id)}
             currentMs={currentMs}
             playing={playing}
             playheadLocked={playheadLocked}
             onTogglePlayheadLock={togglePlayheadLock}
+            centerTick={centerTick}
+            centerFollow={centerFollow}
+            onToggleCenterFollow={() => setCenterFollow((value) => !value)}
             revealTick={timelineRevealTick}
             onChangeTime={updateCueTiming}
             onSelect={selectCue}
+            onAdjustCueLayer={adjustCueLayer}
             onSeek={seek}
           />
         </div>
@@ -1397,12 +1545,22 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
               <button className="btn small" type="button" onClick={() => setConfirm(null)}>
                 {t('editor.exportConfirmNo')}
               </button>
-              <button className="btn small generate" type="button" onClick={() => void doExport(true)}>
+              <button className="btn small generate" type="button" onClick={() => void doExport(true, confirm.artifacts)}>
                 {t('editor.exportConfirmYes')}
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {exportDialogOpen && (
+        <ExportArtifactsDialog
+          selection={exportSelection}
+          onSelectionChange={setExportSelection}
+          burnMode={doc?.burnMode === 'soft' ? 'soft' : 'hard'}
+          onCancel={() => setExportDialogOpen(false)}
+          onConfirm={confirmExportSelection}
+        />
       )}
     </div>
   );

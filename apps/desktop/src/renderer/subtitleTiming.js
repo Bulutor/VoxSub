@@ -228,3 +228,25 @@ export function timingGaps(cues, id) {
     afterMs: index < sorted.length - 1 ? Math.max(0, sorted[index + 1].startMs - cue.endMs) : null,
   };
 }
+
+/**
+ * After deleting the selected cue, choose the nearest surviving boundary:
+ * the previous cue's end or the next cue's start. Ties go to the next cue.
+ * Returns the cue to select and the playhead position, or null at the edges.
+ */
+export function pickNeighborAfterDelete(cues, id, playheadMs) {
+  const list = Array.isArray(cues) ? cues : [];
+  const index = list.findIndex((cue) => cue.id === id);
+  if (index < 0) return null;
+  const previous = index > 0 ? list[index - 1] : null;
+  const next = index < list.length - 1 ? list[index + 1] : null;
+  if (!previous && !next) return null;
+  if (previous && next) {
+    const distanceToPrevious = Math.abs(Number(playheadMs) - previous.endMs);
+    const distanceToNext = Math.abs(next.startMs - Number(playheadMs));
+    if (distanceToNext <= distanceToPrevious) return { id: next.id, atMs: next.startMs };
+    return { id: previous.id, atMs: previous.endMs };
+  }
+  if (previous) return { id: previous.id, atMs: previous.endMs };
+  return { id: next.id, atMs: next.startMs };
+}

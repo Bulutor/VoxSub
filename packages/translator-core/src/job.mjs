@@ -54,6 +54,7 @@ import {
   sortedCuesForExport,
 } from './translation-store.mjs';
 import { beginExportStaging, publishExportStaging } from './export-publish.mjs';
+import { normalizeExportSelection } from './export-options.mjs';
 
 function throwIfAborted(signal) {
   if (!signal?.aborted) return;
@@ -127,6 +128,7 @@ const ARTIFACT_LABELS = {
   original_with_subtitles_video: '原语言字幕视频',
   translated_hardsub_video: '翻译硬字幕视频',
   translated_softsub_video: '翻译软字幕视频',
+  bilingual_hardsub_video: '双语视频',
   original_subtitle: '原语言 SRT',
   translated_subtitle: '翻译 SRT',
   bilingual_subtitle: '双语 SRT',
@@ -139,7 +141,7 @@ function modelTag(profile) {
 
 function buildConfigMarkdown(ctx) {
   const {
-    prepared, calibration, summary, artifacts, timings, elapsedMs, exportedAt, style, encoder,
+    prepared, calibration, summary, artifacts, timings, elapsedMs, exportedAt, style, encoder, encodedHardVideo,
   } = ctx;
   const {
     jobId, createdAt, input, sourceLang, targetLang, subtitleSource, reviewMode, requestedReview,
@@ -200,7 +202,7 @@ function buildConfigMarkdown(ctx) {
       style.italic ? '斜体' : null,
       style.underline ? '下划线' : null,
       `字距 ${style.letterSpacing ?? 0}`,
-      `位置 ${style.positionX ?? 50}% / ${style.positionY ?? 50}%`,
+      `默认位置 ${style.positionX ?? 50}% / ${style.positionY ?? 50}%`,
       sourceStyleText,
     ].filter(Boolean).join(' · ')
     : '—';
@@ -225,9 +227,9 @@ function buildConfigMarkdown(ctx) {
     `| 源语言 → 目标语言 | ${source?.native || sourceLang}（${sourceLang}） → ${target?.native || targetLang}（${targetLang}） |`,
     `| 字幕来源 | ${SUBTITLE_SOURCE_LABELS[subtitleSource] || subtitleSource} |`,
     `| 字幕方式 | ${options.burnMode === 'soft' ? '软字幕' : '硬字幕'} |`,
-    `| 视频编码器 | ${options.burnMode === 'hard' ? (encoder || '—') : '—（软字幕，不转码）'} |`,
+    `| 视频编码器 | ${encodedHardVideo ? (encoder || '—') : '—（本次未压制硬字幕视频）'} |`,
     `| 字幕样式 | ${styleText} |`,
-    `| 双语字幕 | ${options.bilingual ? '是' : '否'} |`,
+    `| 导出产物 | ${artifacts.map((item) => ARTIFACT_LABELS[item.kind] ?? item.kind).join('、') || '—'} |`,
     `| Ollama 保活 | ${options.keepAlive || '—'} |`,
     `| ASR 常驻 | ${asr?.backend === 'qwen3-asr' ? '否（任务内加载）' : (options.asrPersistent ? '是' : '否')} |`,
     '',
@@ -827,6 +829,22 @@ export async function exportJob(jobDir, context = {}) {
   const sourceLang = prepared.sourceLang;
   const targetLang = prepared.targetLang;
   const burnMode = options.burnMode ?? 'hard';
+  const requestedArtifacts = Array.isArray(context.artifacts)
+    ? normalizeExportSelection(context.artifacts)
+    : null;
+  if (requestedArtifacts && !requestedArtifacts.length) {
+    throw new Error('请至少选择一种要生成的产物');
+  }
+  // Callers that do not pass a selection keep the historical full export
+  // (CLI/tests). The desktop always passes an explicit selection.
+  const selected = new Set(requestedArtifacts ?? [
+    'original_video',
+    'translated_video',
+    'original_srt',
+    'translated_srt',
+    ...(options.bilingual ? ['bilingual_srt'] : []),
+  ]);
+  const want = (key) => selected.has(key);
   const timings = { ...(prepared.timings ?? {}), exportMs: 0 };
 
   progress('export', { percent: 60, message: 'probing' });
@@ -843,106 +861,162 @@ export async function exportJob(jobDir, context = {}) {
     'utf8',
   );
   let bilingualSrt = null;
-  if (options.bilingual) {
+  if (want('bilingual_srt')) {
     bilingualSrt = path.join(work, 'bilingual.srt');
     fs.writeFileSync(bilingualSrt, serializeSrt(cues, { bilingual: true }), 'utf8');
   }
 
   const audioArgs = audioArgsFor(probeData);
+  const styleOptions = { lang: targetLang, preset: options.stylePreset ?? 'landscape' };
+  const style = normalizeSubtitleStyle(doc.style, styleOptions);
+  const translatedHard = want('translated_video') && burnMode !== 'soft';
+  const hardVideoNeeded = translatedHard || want('bilingual_video');
+  let encoder = 'libx264';
+  if (hardVideoNeeded) {
+    try {
+      encoder = await chooseVideoEncoder(options.encoder ?? 'auto');
+    } catch {
+      encoder = 'libx264';
+    }
+  }
+  const burnHard = async ({ subtitle, out, burnStyle, label, basePercent, spanPercent }) => {
+    const doBurn = (videoEncoder) => burnSubtitle({
+      video: input,
+      subtitle,
+      out,
+      lang: targetLang,
+      signal,
+      encoder: videoEncoder,
+      style: burnStyle,
+      audioArgs,
+      onProgress: ({ seconds }) => {
+        const total = Number(probeData.duration) || 1;
+        progress('export', {
+          percent: basePercent + Math.round(Math.min(1, seconds / total) * spanPercent),
+          message: 'burn',
+        });
+      },
+    });
+    progress('export', { percent: basePercent, message: `burning ${label} (${encoder})` });
+    try {
+      await doBurn(encoder);
+    } catch (err) {
+      if (encoder === 'libx264') throw err;
+      prepared.warnings.push(`hardware encoder ${encoder} failed; fell back to libx264`);
+      encoder = 'libx264';
+      await doBurn(encoder);
+    }
+  };
 
   // Build every artifact in a sibling staging folder. Only a complete export
   // is swapped in, so a failed re-export cannot mix new and old files in the
   // live export folder. A locked folder keeps the staged result for recovery.
   const stagingDir = beginExportStaging(exportDir);
   const stagedPath = (file) => path.join(stagingDir, path.basename(file));
+  // Staging copies the previous export so unrelated files survive a failed
+  // re-export. Drop old VoxSub-managed products that are not selected this time.
+  for (const name of fs.readdirSync(stagingDir)) {
+    const stale = (name.startsWith('01_original_with_subs.') && !want('original_video'))
+      || (name.startsWith('02_translated_') && !want('translated_video'))
+      || (name === '06_bilingual_hardsub.mp4' && !want('bilingual_video'))
+      || (name === '03_original.srt' && !want('original_srt'))
+      || (name === '04_translated.srt' && !want('translated_srt'))
+      || (name === '05_bilingual.srt' && !want('bilingual_srt'));
+    if (stale) fs.rmSync(path.join(stagingDir, name), { force: true });
+  }
   let published = false;
   try {
     const artifacts = [];
     const artifact1 = path.join(exportDir, `01_original_with_subs${pickMuxContainer(input).ext}`);
-    progress('export', { percent: 64, message: 'muxing original subtitles' });
-    await muxSubtitle({
-      video: input,
-      subtitle: originalCopy,
-      out: stagedPath(artifact1),
-      language: sourceLang,
-      signal,
-      audioArgs,
-    });
-    artifacts.push({
-      kind: 'original_with_subtitles_video',
-      file: artifact1,
-      format: path.extname(artifact1).slice(1),
-      reused: false,
-    });
-    throwIfAborted(signal);
+    if (want('original_video')) {
+      progress('export', { percent: 64, message: 'muxing original subtitles' });
+      await muxSubtitle({
+        video: input,
+        subtitle: originalCopy,
+        out: stagedPath(artifact1),
+        language: sourceLang,
+        signal,
+        audioArgs,
+      });
+      artifacts.push({
+        kind: 'original_with_subtitles_video',
+        file: artifact1,
+        format: path.extname(artifact1).slice(1),
+        reused: false,
+      });
+      throwIfAborted(signal);
+    }
 
     const artifact2 = burnMode === 'soft'
       ? path.join(exportDir, '02_translated_softsub.mkv')
       : path.join(exportDir, '02_translated_hardsub.mp4');
-    let encoder = 'libx264';
-    const style = normalizeSubtitleStyle(doc.style, {
-      lang: targetLang,
-      preset: options.stylePreset ?? 'landscape',
-    });
-    if (burnMode === 'soft') {
-      progress('export', { percent: 78, message: 'muxing translated subtitles' });
-      await muxSubtitle({
-        video: input,
-        subtitle: translatedSrt,
-        out: stagedPath(artifact2),
-        language: targetLang,
-        signal,
-        audioArgs,
-      });
-    } else {
-      try {
-        encoder = await chooseVideoEncoder(options.encoder ?? 'auto');
-      } catch {
-        encoder = 'libx264';
+    if (want('translated_video')) {
+      if (burnMode === 'soft') {
+        progress('export', { percent: 78, message: 'muxing translated subtitles' });
+        await muxSubtitle({
+          video: input,
+          subtitle: translatedSrt,
+          out: stagedPath(artifact2),
+          language: targetLang,
+          signal,
+          audioArgs,
+        });
+      } else {
+        const styledSubtitle = path.join(work, 'translated.styled.ass');
+        fs.writeFileSync(styledSubtitle, buildAss(cues, style, styleOptions), 'utf8');
+        await burnHard({
+          subtitle: styledSubtitle,
+          out: stagedPath(artifact2),
+          burnStyle: style,
+          label: 'translated subtitles',
+          basePercent: 78,
+          spanPercent: 14,
+        });
       }
-      const styledSubtitle = path.join(work, 'translated.styled.ass');
-      fs.writeFileSync(styledSubtitle, buildAss(cues, style, {
-        lang: targetLang,
-        preset: options.stylePreset ?? 'landscape',
-      }), 'utf8');
-      const doBurn = (videoEncoder) => burnSubtitle({
-        video: input,
-        subtitle: styledSubtitle,
-        out: stagedPath(artifact2),
-        lang: targetLang,
-        signal,
-        encoder: videoEncoder,
-        style,
-        audioArgs,
-        onProgress: ({ seconds }) => {
-          const total = Number(probeData.duration) || 1;
-          progress('export', { percent: 78 + Math.round(Math.min(1, seconds / total) * 14), message: 'burn' });
-        },
+      artifacts.push({
+        kind: burnMode === 'soft' ? 'translated_softsub_video' : 'translated_hardsub_video',
+        file: artifact2,
+        format: path.extname(artifact2).slice(1),
+        reused: false,
       });
-      progress('export', { percent: 78, message: `burning translated subtitles (${encoder})` });
-      try {
-        await doBurn(encoder);
-      } catch (err) {
-        if (encoder === 'libx264') throw err;
-        prepared.warnings.push(`hardware encoder ${encoder} failed; fell back to libx264`);
-        encoder = 'libx264';
-        await doBurn(encoder);
-      }
+      throwIfAborted(signal);
     }
-    artifacts.push({
-      kind: burnMode === 'soft' ? 'translated_softsub_video' : 'translated_hardsub_video',
-      file: artifact2,
-      format: path.extname(artifact2).slice(1),
-      reused: false,
-    });
-    throwIfAborted(signal);
+
+    if (want('bilingual_video')) {
+      const bilingualVideo = path.join(exportDir, '06_bilingual_hardsub.mp4');
+      const bilingualStyle = normalizeSubtitleStyle(
+        { ...style, showSourceSubtitle: true },
+        styleOptions,
+      );
+      const bilingualAss = path.join(work, 'bilingual.styled.ass');
+      fs.writeFileSync(bilingualAss, buildAss(cues, bilingualStyle, styleOptions), 'utf8');
+      await burnHard({
+        subtitle: bilingualAss,
+        out: stagedPath(bilingualVideo),
+        burnStyle: bilingualStyle,
+        label: 'bilingual subtitles',
+        basePercent: translatedHard ? 91 : 78,
+        spanPercent: translatedHard ? 7 : 14,
+      });
+      artifacts.push({
+        kind: 'bilingual_hardsub_video',
+        file: bilingualVideo,
+        format: 'mp4',
+        reused: false,
+      });
+      throwIfAborted(signal);
+    }
 
     const artifact3 = path.join(exportDir, '03_original.srt');
     const artifact4 = path.join(exportDir, '04_translated.srt');
-    fs.copyFileSync(originalCopy, stagedPath(artifact3));
-    fs.copyFileSync(translatedSrt, stagedPath(artifact4));
-    artifacts.push({ kind: 'original_subtitle', file: artifact3, format: 'srt', reused: false });
-    artifacts.push({ kind: 'translated_subtitle', file: artifact4, format: 'srt', reused: false });
+    if (want('original_srt')) {
+      fs.copyFileSync(originalCopy, stagedPath(artifact3));
+      artifacts.push({ kind: 'original_subtitle', file: artifact3, format: 'srt', reused: false });
+    }
+    if (want('translated_srt')) {
+      fs.copyFileSync(translatedSrt, stagedPath(artifact4));
+      artifacts.push({ kind: 'translated_subtitle', file: artifact4, format: 'srt', reused: false });
+    }
     if (bilingualSrt) {
       const artifact5 = path.join(exportDir, '05_bilingual.srt');
       fs.copyFileSync(bilingualSrt, stagedPath(artifact5));
@@ -953,11 +1027,11 @@ export async function exportJob(jobDir, context = {}) {
     // <video> element. Point every video artifact at the matching SRT so the
     // renderer can draw an overlay and prove that every cue exists.
     const originalVideo = artifacts.find((a) => a.kind === 'original_with_subtitles_video');
-    if (originalVideo) originalVideo.subtitleFile = artifact3;
+    if (originalVideo && want('original_srt')) originalVideo.subtitleFile = artifact3;
     const translatedVideo = artifacts.find((a) => (
       a.kind === 'translated_hardsub_video' || a.kind === 'translated_softsub_video'
     ));
-    if (translatedVideo && burnMode === 'soft') translatedVideo.subtitleFile = artifact4;
+    if (translatedVideo && burnMode === 'soft' && want('translated_srt')) translatedVideo.subtitleFile = artifact4;
 
     timings.exportMs = Date.now() - started;
     const exportedAt = new Date().toISOString();
@@ -971,8 +1045,9 @@ export async function exportJob(jobDir, context = {}) {
       timings,
       elapsedMs,
       exportedAt,
-      style: burnMode === 'hard' ? style : null,
+      style: hardVideoNeeded ? style : null,
       encoder,
+      encodedHardVideo: hardVideoNeeded,
     });
     fs.writeFileSync(stagedPath(configPath), configText, 'utf8');
     artifacts.unshift({ kind: 'job_config', file: configPath, format: 'md', reused: false });
@@ -987,8 +1062,8 @@ export async function exportJob(jobDir, context = {}) {
       targetLang,
       subtitleSource: prepared.subtitleSource,
       burnMode,
-      encoder: burnMode === 'hard' ? encoder : null,
-      style: burnMode === 'hard' ? { preset: options.stylePreset ?? 'landscape', ...style } : null,
+      encoder: hardVideoNeeded ? encoder : null,
+      style: hardVideoNeeded ? { preset: options.stylePreset ?? 'landscape', ...style } : null,
       reviewMode: prepared.reviewMode,
       keepAlive: prepared.keepAlive,
       asrPersistent: Boolean(options.asrPersistent),

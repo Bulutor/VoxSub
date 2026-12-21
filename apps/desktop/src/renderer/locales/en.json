@@ -276,7 +276,8 @@
     "translated_subtitle": "Translated SRT",
     "bilingual_subtitle": "Bilingual SRT",
     "job_config": "Job config",
-    "openFolder": "Open folder"
+    "openFolder": "Open folder",
+    "bilingual_hardsub_video": "Bilingual video"
   },
   "hint": {
     "started": "Task queued; preparing…",
@@ -480,7 +481,7 @@
     "trackSource": "Source",
     "trackTarget": "Translation",
     "timelineHint": "Drag blocks to move · Drag edges to trim · Gaps allowed · Snaps to playhead, seconds or neighbour edges",
-    "timelineKeyHint": "←/→: video seek (selected control-bar step)\nCtrl+←/→: move cue 100ms · Shift+←/→: trim end · Alt+←/→: trim start\nCtrl+Shift+←/→: align start to playhead (← when playhead is left, → when right)\nCtrl+Alt+←/→: align end to playhead (← when playhead is left, → when right)\nJ or double-click the playhead handle: pin/release the playhead (pinned: cue clicks do not jump it; other seeks and playback still move it)",
+    "timelineKeyHint": "←/→: video seek (selected control-bar step)\nCtrl+←/→: move cue 100ms · Shift+←/→: trim end · Alt+←/→: trim start\nCtrl+Shift+←/→: align start to playhead (← when playhead is left, → when right)\nCtrl+Alt+←/→: align end to playhead (← when playhead is left, → when right)\nJ or double-click the playhead handle: pin/release the playhead (pinned: cue clicks do not jump it; other seeks and playback still move it)\nK: center the current playhead line in the timeline (time does not change) · G: toggle continuous center-follow\nTimeline cue: right-click to raise/lower one layer (higher layers draw above overlapping cues)",
     "gapBefore": "Before: {{ms}} ms gap",
     "gapAfter": "After: {{ms}} ms gap",
     "zoomLevel": "Timeline zoom",
@@ -534,11 +535,22 @@
       "line_overflow": "Line overflow",
       "tag_missing": "Tag missing"
     },
-    "splitTooShort": "A cue this short cannot be split"
+    "splitTooShort": "A cue this short cannot be split",
+    "layerUp": "Raise layer",
+    "layerDown": "Lower layer",
+    "exportSelectHint": "Choose the outputs to generate (multi-select; at least one).",
+    "exportMetadata": "Metadata (always generated)",
+    "exportConfigFile": "00_翻译配置.md",
+    "exportManifestFile": "manifest.json",
+    "exportSelectable": "Selectable outputs",
+    "exportCancel": "Cancel",
+    "centerFollowLabel": "G Center follow",
+    "centerFollowHint": "Press G to toggle continuous center-follow; press K to center the current playhead once.",
+    "noRoomForCue": "There is not enough room before the next cue to insert a new subtitle"
   },
   "subtitleStyle": {
     "title": "Subtitle style",
-    "scope": "Scope: {{slot}} · applies to all cues",
+    "scope": "Slot: {{slot}} · typography is global; position is per cue",
     "slotLabel": "Subtitle slot",
     "slotSource": "Source",
     "slotTarget": "Translation",
@@ -559,9 +571,9 @@
     "positionGrid": "Subtitle position",
     "bottomCenter": "Bottom center",
     "resetPosition": "Reset position",
-    "positionHint": "Drag the {{slot}} subtitle directly in the preview. It snaps near the 3×3 guides; arrow keys nudge it (Shift = 5%).",
-    "softNote": "This task uses soft subtitles: style and position are not written into the soft track. Only hard-subtitle videos use these settings (including the source subtitle); SRT stays unchanged.",
-    "exportNote": "Used for preview and the hard-subtitle video only. The original-language track, SRT and soft subtitles stay unchanged. With “Show source above translation” off, the source is not burned in. Takes effect when you generate files.",
+    "positionHint": "Drag the current cue’s {{slot}} subtitle in the preview, or nudge it with the arrow keys (Shift = 5%). “Apply to all cues” copies only this slot’s position.",
+    "softNote": "This task uses soft subtitles: style and per-cue positions are not written into the soft track. Only hard-subtitle videos use these settings (including the source subtitle and the bilingual video); SRT stays unchanged.",
+    "exportNote": "Typography is global; positions are per cue (X/Y changes only the selected cue), and layer order decides which cue draws on top when times overlap. Used for preview and hard-subtitle videos including the bilingual video. The original-language track, SRT and soft subtitles stay unchanged. With “Show source above translation” off, the source is not burned into the normal translated video, but the bilingual video always burns both slots. Takes effect when you generate files.",
     "presets": {
       "title": "Presets",
       "classic": "Classic White",
@@ -583,7 +595,9 @@
       "bottomLeft": "Bottom left",
       "bottom": "Bottom center",
       "bottomRight": "Bottom right"
-    }
+    },
+    "applyPositionToAll": "Apply to all cues",
+    "appliedToAllNotice": "Applied this cue’s current-slot position to all cues."
   },
   "preview": {
     "title": "Artifact preview",

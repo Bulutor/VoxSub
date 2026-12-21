@@ -4,6 +4,7 @@ import {
   alignCueEdgeToPlayhead,
   clampDragTiming,
   nudgeCueTiming,
+  pickNeighborAfterDelete,
   snapDragTiming,
   snapTimingValue,
   timingGaps,
@@ -26,6 +27,21 @@ test('editing one cue can create a gap on both sides without moving neighbours',
   const trimEnd = clampDragTiming(input, 'b', { startMs: 1300, endMs: 1700 }, { mode: 'end', durationMs: 3000 });
   assert.deepEqual(trimEnd, { startMs: 1300, endMs: 1700 });
   assert.deepEqual(input, cues());
+});
+
+test('deleting picks the nearest previous-end or next-start boundary, preferring next on ties', () => {
+  const list = [
+    { id: 'p', startMs: 1000, endMs: 2000 },
+    { id: 'x', startMs: 3000, endMs: 4000 },
+    { id: 'n', startMs: 5000, endMs: 6000 },
+  ];
+  assert.deepEqual(pickNeighborAfterDelete(list, 'x', 2200), { id: 'p', atMs: 2000 });
+  assert.deepEqual(pickNeighborAfterDelete(list, 'x', 4800), { id: 'n', atMs: 5000 });
+  assert.deepEqual(pickNeighborAfterDelete(list, 'x', 3500), { id: 'n', atMs: 5000 });
+  assert.deepEqual(pickNeighborAfterDelete(list, 'p', 0), { id: 'x', atMs: 3000 });
+  assert.deepEqual(pickNeighborAfterDelete(list, 'n', 9999), { id: 'x', atMs: 4000 });
+  assert.equal(pickNeighborAfterDelete([{ id: 'only', startMs: 0, endMs: 1000 }], 'only', 500), null);
+  assert.equal(pickNeighborAfterDelete(list, 'missing', 500), null);
 });
 
 test('overlap checks reject both previous and next cue collisions', () => {

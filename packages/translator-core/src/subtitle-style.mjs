@@ -175,6 +175,68 @@ export function setSourceSubtitleAbove(style, enabled, options = {}) {
   }, options);
 }
 
+export const CUE_LAYER_MIN = -999;
+export const CUE_LAYER_MAX = 999;
+
+/** Normalize the per-cue X/Y for both slots; null means "use the style defaults". */
+export function normalizeCuePosition(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const x = round1(clampNumber(input.x, 0, 100, 50));
+  const y = round1(clampNumber(input.y, 0, 100, 91.7));
+  return {
+    x,
+    y,
+    sourceX: round1(clampNumber(input.sourceX, 0, 100, x)),
+    sourceY: round1(clampNumber(input.sourceY, 0, 100, Math.max(0, y - SUBTITLE_SOURCE_ABOVE_GAP))),
+  };
+}
+
+export function normalizeCueLayer(value) {
+  const numeric = Math.round(Number(value));
+  if (!Number.isFinite(numeric)) return 0;
+  return Math.max(CUE_LAYER_MIN, Math.min(CUE_LAYER_MAX, numeric));
+}
+
+export function defaultCuePosition(style) {
+  const normalized = normalizeSubtitleStyle(style);
+  return {
+    x: normalized.positionX,
+    y: normalized.positionY,
+    sourceX: normalized.sourceStyle.positionX,
+    sourceY: normalized.sourceStyle.positionY,
+  };
+}
+
+/** Give legacy cues without placement fields the current global defaults. */
+export function hydrateCuePlacement(cue, style) {
+  return {
+    ...cue,
+    position: normalizeCuePosition(cue?.position) ?? defaultCuePosition(style),
+    layer: normalizeCueLayer(cue?.layer),
+  };
+}
+
+export function slotPosition(cue, style, slot = 'target') {
+  const position = normalizeCuePosition(cue?.position);
+  if (position) {
+    return slot === 'source'
+      ? { positionX: position.sourceX, positionY: position.sourceY }
+      : { positionX: position.x, positionY: position.y };
+  }
+  return slot === 'source'
+    ? { positionX: style.sourceStyle.positionX, positionY: style.sourceStyle.positionY }
+    : { positionX: style.positionX, positionY: style.positionY };
+}
+
+/** Put the source slot above the translated slot of the same cue. */
+export function anchorSourcePosition(position) {
+  return {
+    ...position,
+    sourceX: position.x,
+    sourceY: round1(Math.max(0, position.y - SUBTITLE_SOURCE_ABOVE_GAP)),
+  };
+}
+
 export function isSubtitleStylePresetActive(style, presetId, options = {}) {
   const preset = SUBTITLE_STYLE_PRESETS.find((item) => item.id === presetId);
   if (!preset) return false;
@@ -270,20 +332,23 @@ export function buildAss(cues, inputStyle, options = {}) {
   const sorted = [...(cues ?? [])].sort((a, b) => (
     a.startMs - b.startMs || a.endMs - b.endMs || String(a.id ?? '').localeCompare(String(b.id ?? ''))
   ));
+  const layerByCue = new Map(sorted.map((cue) => [cue, normalizeCueLayer(cue.layer)]));
+  const layerShift = -Math.min(0, ...sorted.map((cue) => layerByCue.get(cue)));
   const events = [];
   for (const cue of sorted) {
+    const layer = layerByCue.get(cue) + layerShift;
     if (showSource) {
       const sourceText = escapeAssText(String(cue.sourceText ?? '').trim());
       if (sourceText) {
         events.push(
-          `Dialogue: 0,${formatAssTime(cue.startMs)},${formatAssTime(cue.endMs)},Source,,0,0,0,,${assPosition(style.sourceStyle)}${sourceText}`,
+          `Dialogue: ${layer},${formatAssTime(cue.startMs)},${formatAssTime(cue.endMs)},Source,,0,0,0,,${assPosition(slotPosition(cue, style, 'source'))}${sourceText}`,
         );
       }
     }
     const text = escapeAssText(String(cue.targetText ?? '').trim());
     if (!text) continue;
     events.push(
-      `Dialogue: 0,${formatAssTime(cue.startMs)},${formatAssTime(cue.endMs)},Default,,0,0,0,,${assPosition(style)}${text}`,
+      `Dialogue: ${layer},${formatAssTime(cue.startMs)},${formatAssTime(cue.endMs)},Default,,0,0,0,,${assPosition(slotPosition(cue, style, 'target'))}${text}`,
     );
   }
   return [

@@ -9,7 +9,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeSubtitleStyle } from './subtitle-style.mjs';
+import {
+  hydrateCuePlacement,
+  normalizeCueLayer,
+  normalizeCuePosition,
+  normalizeSubtitleStyle,
+} from './subtitle-style.mjs';
 
 export const TRANSLATION_SCHEMA_VERSION = 2;
 const MAX_CUES = 20000;
@@ -71,6 +76,7 @@ export function sanitizeCue(cue, index = 0) {
   const id = typeof source.id === 'string' && source.id.trim()
     ? source.id.trim().slice(0, 80)
     : `c${index + 1}`;
+  const position = normalizeCuePosition(source.position);
   return {
     id,
     startMs: toMs(source.startMs),
@@ -84,6 +90,8 @@ export function sanitizeCue(cue, index = 0) {
     fallback: Boolean(source.fallback),
     riskReasons: cleanStringList(source.riskReasons),
     review: cleanReview(source.review),
+    ...(position ? { position } : {}),
+    layer: normalizeCueLayer(source.layer),
   };
 }
 
@@ -154,11 +162,11 @@ export function writeJsonAtomic(file, data) {
 
 export function createTranslationDraft(jobDir, doc) {
   const paths = translationPaths(jobDir);
-  const cues = sanitizeCues(doc.cues ?? []);
   const style = normalizeSubtitleStyle(doc.style, {
     lang: doc.targetLang,
     preset: doc.options?.stylePreset,
   });
+  const cues = sanitizeCues(doc.cues ?? []).map((cue) => hydrateCuePlacement(cue, style));
   const base = {
     schemaVersion: TRANSLATION_SCHEMA_VERSION,
     jobId: doc.jobId,
@@ -193,11 +201,11 @@ export function readTranslationDraft(jobDir) {
     throw new Error('translation draft is invalid');
   }
   doc.schemaVersion = TRANSLATION_SCHEMA_VERSION;
-  doc.cues = sanitizeCues(doc.cues);
   doc.style = normalizeSubtitleStyle(doc.style, {
     lang: doc.targetLang,
     preset: doc.options?.stylePreset,
   });
+  doc.cues = sanitizeCues(doc.cues).map((cue) => hydrateCuePlacement(cue, doc.style));
   doc.summary = summarizeTranslation(doc.cues);
   return doc;
 }
@@ -208,17 +216,18 @@ export function readTranslationDraft(jobDir) {
  */
 export function saveTranslationDraft(jobDir, cues, style = undefined) {
   const doc = readTranslationDraft(jobDir);
-  const clean = sanitizeCues(cues);
+  const nextStyle = style === undefined
+    ? doc.style
+    : normalizeSubtitleStyle(style, {
+      lang: doc.targetLang,
+      preset: doc.options?.stylePreset,
+    });
+  const clean = sanitizeCues(cues).map((cue) => hydrateCuePlacement(cue, nextStyle));
   const next = {
     ...doc,
     updatedAt: new Date().toISOString(),
     cues: clean,
-    style: style === undefined
-      ? doc.style
-      : normalizeSubtitleStyle(style, {
-        lang: doc.targetLang,
-        preset: doc.options?.stylePreset,
-      }),
+    style: nextStyle,
     summary: summarizeTranslation(clean),
   };
   writeJsonAtomic(translationPaths(jobDir).current, next);
