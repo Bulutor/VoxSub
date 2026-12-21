@@ -79,6 +79,9 @@ function StyleNumberField({
 
 export default function SubtitleStylePanel({
   style,
+  slot = 'target',
+  onSlotChange,
+  onToggleSource,
   tab,
   onTabChange,
   onChange,
@@ -90,13 +93,17 @@ export default function SubtitleStylePanel({
 }) {
   const { t } = useTranslation();
   if (!style) return null;
+  const sourceVisible = style.showSourceSubtitle === true;
+  const currentSlot = slot === 'source' && sourceVisible ? 'source' : 'target';
+  const slotStyle = currentSlot === 'source' ? style.sourceStyle : style;
+  const slotName = t(currentSlot === 'source' ? 'subtitleStyle.slotSource' : 'subtitleStyle.slotTarget');
 
   return (
     <section className="ed-style-panel" aria-label={t('subtitleStyle.title')}>
       <div className="ed-style-head">
         <div className="ed-style-heading">
           <span className="ed-style-title">{t('subtitleStyle.title')}</span>
-          <span className="ed-style-scope">{t('subtitleStyle.scope')}</span>
+          <span className="ed-style-scope">{t('subtitleStyle.scope', { slot: slotName })}</span>
         </div>
         <div className="ed-style-tabs" role="tablist" aria-label={t('subtitleStyle.title')}>
           <button
@@ -119,6 +126,34 @@ export default function SubtitleStylePanel({
           </button>
         </div>
       </div>
+      <div className="ed-style-slots">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={sourceVisible}
+          className={`ed-source-toggle${sourceVisible ? ' on' : ''}`}
+          title={t('subtitleStyle.sourceAboveHint')}
+          onClick={() => onToggleSource?.(!sourceVisible)}
+        >
+          <span className="ed-source-switch" aria-hidden="true"><i /></span>
+          <span>{t('subtitleStyle.sourceAbove')}</span>
+        </button>
+        <div className="ed-slot-tabs" role="group" aria-label={t('subtitleStyle.slotLabel')}>
+          {['target', 'source'].map((key) => (
+            <button
+              key={key}
+              type="button"
+              className={`ed-slot-tab${currentSlot === key ? ' active' : ''}`}
+              aria-pressed={currentSlot === key}
+              disabled={key === 'source' && !sourceVisible}
+              title={key === 'source' && !sourceVisible ? t('subtitleStyle.enableSourceFirst') : undefined}
+              onClick={() => onSlotChange?.(key)}
+            >
+              {t(key === 'source' ? 'subtitleStyle.slotSource' : 'subtitleStyle.slotTarget')}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {tab === 'style' ? (
         <>
@@ -128,7 +163,7 @@ export default function SubtitleStylePanel({
               <input
                 className="ed-style-font-input"
                 list="ed-style-font-options"
-                value={style.fontFamily}
+                value={slotStyle.fontFamily}
                 maxLength={80}
                 spellCheck={false}
                 onChange={(event) => onChange({ fontFamily: event.target.value })}
@@ -141,7 +176,7 @@ export default function SubtitleStylePanel({
             <div className="ed-style-field ed-style-size-field">
               <span className="ed-style-label">
                 {t('subtitleStyle.fontSize')}
-                <output className="ed-style-size-value mono">{style.fontSize}</output>
+                <output className="ed-style-size-value mono">{slotStyle.fontSize}</output>
               </span>
               <span className="ed-style-size-control">
                 <input
@@ -150,15 +185,15 @@ export default function SubtitleStylePanel({
                   min={8}
                   max={120}
                   step={1}
-                  value={style.fontSize}
+                  value={slotStyle.fontSize}
                   onChange={(event) => onChange({ fontSize: Number(event.target.value) })}
                   aria-label={t('subtitleStyle.fontSize')}
-                  style={{ '--style-progress': `${((style.fontSize - 8) / 112) * 100}%` }}
+                  style={{ '--style-progress': `${((slotStyle.fontSize - 8) / 112) * 100}%` }}
                 />
                 <StyleNumberField
                   label=""
                   ariaLabel={t('subtitleStyle.fontSize')}
-                  value={style.fontSize}
+                  value={slotStyle.fontSize}
                   min={8}
                   max={120}
                   step={1}
@@ -175,31 +210,31 @@ export default function SubtitleStylePanel({
               <div className="ed-format-buttons">
                 <button
                   type="button"
-                  className={`ed-format-btn bold${style.bold ? ' active' : ''}`}
-                  aria-pressed={style.bold}
+                  className={`ed-format-btn bold${slotStyle.bold ? ' active' : ''}`}
+                  aria-pressed={slotStyle.bold}
                   aria-label={t('subtitleStyle.bold')}
                   title={t('subtitleStyle.bold')}
-                  onClick={() => onChange({ bold: !style.bold })}
+                  onClick={() => onChange({ bold: !slotStyle.bold })}
                 >
                   <b>B</b>
                 </button>
                 <button
                   type="button"
-                  className={`ed-format-btn underline${style.underline ? ' active' : ''}`}
-                  aria-pressed={style.underline}
+                  className={`ed-format-btn underline${slotStyle.underline ? ' active' : ''}`}
+                  aria-pressed={slotStyle.underline}
                   aria-label={t('subtitleStyle.underline')}
                   title={t('subtitleStyle.underline')}
-                  onClick={() => onChange({ underline: !style.underline })}
+                  onClick={() => onChange({ underline: !slotStyle.underline })}
                 >
                   <u>U</u>
                 </button>
                 <button
                   type="button"
-                  className={`ed-format-btn italic${style.italic ? ' active' : ''}`}
-                  aria-pressed={style.italic}
+                  className={`ed-format-btn italic${slotStyle.italic ? ' active' : ''}`}
+                  aria-pressed={slotStyle.italic}
                   aria-label={t('subtitleStyle.italic')}
                   title={t('subtitleStyle.italic')}
-                  onClick={() => onChange({ italic: !style.italic })}
+                  onClick={() => onChange({ italic: !slotStyle.italic })}
                 >
                   <i>I</i>
                 </button>
@@ -210,16 +245,16 @@ export default function SubtitleStylePanel({
               <span className="ed-color-control">
                 <input
                   type="color"
-                  value={style.color}
+                  value={slotStyle.color}
                   onChange={(event) => onChange({ color: event.target.value })}
                   aria-label={t('subtitleStyle.color')}
                 />
-                <span className="ed-color-code mono">{style.color}</span>
+                <span className="ed-color-code mono">{slotStyle.color}</span>
               </span>
             </label>
             <StyleNumberField
               label={t('subtitleStyle.letterSpacing')}
-              value={style.letterSpacing}
+              value={slotStyle.letterSpacing}
               min={-5}
               max={20}
               step={0.5}
@@ -236,7 +271,7 @@ export default function SubtitleStylePanel({
           </div>
           <div className="ed-style-preset-grid">
             {SUBTITLE_STYLE_PRESETS.map((preset) => {
-              const active = isSubtitleStylePresetActive(style, preset.id);
+              const active = isSubtitleStylePresetActive(slotStyle, preset.id);
               return (
                 <button
                   key={preset.id}
@@ -268,8 +303,8 @@ export default function SubtitleStylePanel({
           <div className="ed-position-layout">
             <div className="ed-position-grid" role="group" aria-label={t('subtitleStyle.positionGrid')}>
               {POSITION_POINTS.map((point) => {
-                const active = Math.abs(style.positionX - point.x) < 0.05
-                  && Math.abs(style.positionY - point.y) < 0.05;
+                const active = Math.abs(slotStyle.positionX - point.x) < 0.05
+                  && Math.abs(slotStyle.positionY - point.y) < 0.05;
                 const label = t(`subtitleStyle.positionPoints.${point.key}`);
                 return (
                   <button
@@ -290,7 +325,7 @@ export default function SubtitleStylePanel({
               <div className="ed-position-fields">
                 <StyleNumberField
                   label="X"
-                  value={style.positionX}
+                  value={slotStyle.positionX}
                   min={0}
                   max={100}
                   step={0.5}
@@ -299,7 +334,7 @@ export default function SubtitleStylePanel({
                 />
                 <StyleNumberField
                   label="Y"
-                  value={style.positionY}
+                  value={slotStyle.positionY}
                   min={0}
                   max={100}
                   step={0.5}
@@ -317,7 +352,7 @@ export default function SubtitleStylePanel({
               </div>
             </div>
           </div>
-          <p className="ed-position-hint">{t('subtitleStyle.positionHint')}</p>
+          <p className="ed-position-hint">{t('subtitleStyle.positionHint', { slot: slotName })}</p>
         </>
       )}
 

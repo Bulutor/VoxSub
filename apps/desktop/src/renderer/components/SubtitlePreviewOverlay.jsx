@@ -16,43 +16,62 @@ function nearestGuide(value, guides) {
   return null;
 }
 
+function subtitleTextStyle(values, scale) {
+  const outlinePx = Math.max(0, values.outlineWidth * scale);
+  const shadowPx = Math.max(0, values.shadow * scale);
+  return {
+    left: `${values.positionX}%`,
+    top: `${values.positionY}%`,
+    color: values.color,
+    fontFamily: `${values.fontFamily}, "Microsoft YaHei", sans-serif`,
+    fontSize: `${Math.max(8, values.fontSize * scale)}px`,
+    fontWeight: values.bold ? 700 : 400,
+    fontStyle: values.italic ? 'italic' : 'normal',
+    textDecoration: values.underline ? 'underline' : 'none',
+    textUnderlineOffset: '0.12em',
+    letterSpacing: `${values.letterSpacing * scale}px`,
+    WebkitTextStroke: outlinePx > 0 ? `${outlinePx}px #000` : undefined,
+    paintOrder: 'stroke fill',
+    textShadow: shadowPx > 0 ? `${shadowPx}px ${shadowPx}px 0 rgba(0, 0, 0, 0.85)` : undefined,
+  };
+}
+
 export default function SubtitlePreviewOverlay({
   cue,
   style,
   stage,
   interactive = false,
+  activeSlot = 'target',
   onPositionChange,
 }) {
   const { t } = useTranslation();
   const dragRef = useRef(null);
-  const [dragging, setDragging] = useState(false);
+  const [draggingSlot, setDraggingSlot] = useState(null);
   const [guides, setGuides] = useState({ x: null, y: null });
 
   if (!cue || !style || stage.width < 2 || stage.height < 2) return null;
 
   const targetText = String(cue.targetText ?? '').trim();
-  const sourceText = String(cue.sourceText ?? '').replace(/\s+/g, ' ').trim();
+  const sourceText = String(cue.sourceText ?? '').trim();
+  const sourceBadgeText = sourceText.replace(/\s+/g, ' ');
+  const sourceStyle = style.sourceStyle ?? style;
   const scale = stage.height / 288;
-  const outlinePx = Math.max(0, style.outlineWidth * scale);
-  const shadowPx = Math.max(0, style.shadow * scale);
-  const subtitleStyle = {
-    left: `${style.positionX}%`,
-    top: `${style.positionY}%`,
-    color: style.color,
-    fontFamily: `${style.fontFamily}, "Microsoft YaHei", sans-serif`,
-    fontSize: `${Math.max(8, style.fontSize * scale)}px`,
-    fontWeight: style.bold ? 700 : 400,
-    fontStyle: style.italic ? 'italic' : 'normal',
-    textDecoration: style.underline ? 'underline' : 'none',
-    textUnderlineOffset: '0.12em',
-    letterSpacing: `${style.letterSpacing * scale}px`,
-    WebkitTextStroke: outlinePx > 0 ? `${outlinePx}px #000` : undefined,
-    paintOrder: 'stroke fill',
-    textShadow: shadowPx > 0 ? `${shadowPx}px ${shadowPx}px 0 rgba(0, 0, 0, 0.85)` : undefined,
-  };
+  const slots = [];
+  if (style.showSourceSubtitle && sourceText) {
+    slots.push({ key: 'source', text: sourceText, values: sourceStyle, empty: false });
+  }
+  slots.push({
+    key: 'target',
+    text: targetText || t('editor.empty'),
+    values: style,
+    empty: !targetText,
+  });
 
-  const startDrag = (event) => {
-    if (!interactive || event.button !== 0) return;
+  const slotLabel = (key) => t(key === 'source' ? 'subtitleStyle.slotSource' : 'subtitleStyle.slotTarget');
+  const isEditable = (key) => interactive && activeSlot === key;
+
+  const startDrag = (event, slot) => {
+    if (!isEditable(slot.key) || event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
     try {
@@ -61,18 +80,19 @@ export default function SubtitlePreviewOverlay({
       // Synthetic test events do not own a pointer; window drag still works.
     }
     dragRef.current = {
+      slot: slot.key,
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      positionX: style.positionX,
-      positionY: style.positionY,
+      positionX: slot.values.positionX,
+      positionY: slot.values.positionY,
     };
-    setDragging(true);
+    setDraggingSlot(slot.key);
   };
 
   const moveDrag = (event) => {
     const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId || !interactive) return;
+    if (!drag || drag.pointerId !== event.pointerId || !interactive || activeSlot !== drag.slot) return;
     event.preventDefault();
     event.stopPropagation();
     const rawX = clampPercent(drag.positionX + ((event.clientX - drag.startX) / stage.width) * 100);
@@ -80,7 +100,8 @@ export default function SubtitlePreviewOverlay({
     const guideX = nearestGuide(rawX, SNAP_X);
     const guideY = nearestGuide(rawY, SNAP_Y);
     setGuides({ x: guideX, y: guideY });
-    onPositionChange({
+    // Only the dragged slot changes; the other slot keeps its own position.
+    onPositionChange(drag.slot, {
       positionX: guideX ?? rawX,
       positionY: guideY ?? rawY,
     });
@@ -91,12 +112,12 @@ export default function SubtitlePreviewOverlay({
     event?.preventDefault?.();
     event?.stopPropagation?.();
     dragRef.current = null;
-    setDragging(false);
+    setDraggingSlot(null);
     setGuides({ x: null, y: null });
   };
 
-  const onKeyDown = (event) => {
-    if (!interactive) return;
+  const onSlotKeyDown = (event, slot) => {
+    if (!isEditable(slot.key)) return;
     const delta = event.shiftKey ? 5 : 1;
     let dx = 0;
     let dy = 0;
@@ -106,9 +127,9 @@ export default function SubtitlePreviewOverlay({
     else if (event.key === 'ArrowDown') dy = delta;
     else return;
     event.preventDefault();
-    onPositionChange({
-      positionX: clampPercent(style.positionX + dx),
-      positionY: clampPercent(style.positionY + dy),
+    onPositionChange(slot.key, {
+      positionX: clampPercent(slot.values.positionX + dx),
+      positionY: clampPercent(slot.values.positionY + dy),
     });
   };
 
@@ -125,32 +146,39 @@ export default function SubtitlePreviewOverlay({
       {sourceText && (
         <div className="ed-preview-source" aria-hidden="true">
           <span>{t('editor.sourceContext')}</span>
-          {sourceText}
+          {sourceBadgeText}
         </div>
       )}
       {guides.x !== null && <span className="ed-preview-guide x" style={{ left: `${guides.x}%` }} />}
       {guides.y !== null && <span className="ed-preview-guide y" style={{ top: `${guides.y}%` }} />}
-      <div
-        className={`ed-preview-subtitle${interactive ? ' editable' : ''}${dragging ? ' dragging' : ''}${targetText ? '' : ' empty'}`}
-        style={subtitleStyle}
-        role={interactive ? 'slider' : undefined}
-        tabIndex={interactive ? 0 : undefined}
-        aria-label={interactive ? t('subtitleStyle.positionHint') : undefined}
-        aria-valuetext={`X ${style.positionX}% · Y ${style.positionY}%`}
-        title={interactive ? t('subtitleStyle.positionHint') : undefined}
-        onPointerDown={startDrag}
-        onPointerMove={moveDrag}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onLostPointerCapture={() => {
-          dragRef.current = null;
-          setDragging(false);
-          setGuides({ x: null, y: null });
-        }}
-        onKeyDown={onKeyDown}
-      >
-        {targetText || t('editor.empty')}
-      </div>
+      {slots.map((slot) => {
+        const editable = isEditable(slot.key);
+        const dragging = draggingSlot === slot.key;
+        return (
+          <div
+            key={slot.key}
+            className={`ed-preview-subtitle slot-${slot.key}${editable ? ' editable' : ''}${dragging ? ' dragging' : ''}${slot.empty ? ' empty' : ''}`}
+            style={subtitleTextStyle(slot.values, scale)}
+            role={editable ? 'slider' : undefined}
+            tabIndex={editable ? 0 : undefined}
+            aria-label={editable ? t('subtitleStyle.positionHint', { slot: slotLabel(slot.key) }) : undefined}
+            aria-valuetext={`X ${slot.values.positionX}% · Y ${slot.values.positionY}%`}
+            title={editable ? t('subtitleStyle.positionHint', { slot: slotLabel(slot.key) }) : undefined}
+            onPointerDown={(event) => startDrag(event, slot)}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onLostPointerCapture={() => {
+              dragRef.current = null;
+              setDraggingSlot(null);
+              setGuides({ x: null, y: null });
+            }}
+            onKeyDown={(event) => onSlotKeyDown(event, slot)}
+          >
+            {slot.text}
+          </div>
+        );
+      })}
     </div>
   );
 }

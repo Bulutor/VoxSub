@@ -11,6 +11,8 @@ import { styleForPreset } from './styles.mjs';
 
 export const ASS_PLAY_RES_X = 384;
 export const ASS_PLAY_RES_Y = 288;
+/** Default height of the source subtitle's center above the translated one, in percent of the frame. */
+export const SUBTITLE_SOURCE_ABOVE_GAP = 11;
 
 export const SUBTITLE_FONT_OPTIONS = Object.freeze([
   'Microsoft YaHei',
@@ -64,6 +66,11 @@ function round1(value) {
   return Math.round(value * 10) / 10;
 }
 
+function defaultTargetPosition(base) {
+  const marginV = clampNumber(base.marginV, 0, ASS_PLAY_RES_Y, 24);
+  return round1(((ASS_PLAY_RES_Y - marginV) / ASS_PLAY_RES_Y) * 100);
+}
+
 function cleanFontFamily(value) {
   return String(value ?? '')
     .replace(/[\u0000-\u001f\u007f,]/g, ' ')
@@ -77,12 +84,34 @@ export function normalizeSubtitleColor(value, fallback = '#FFFFFF') {
   return /^#[0-9a-fA-F]{6}$/.test(raw) ? raw.toUpperCase() : fallback;
 }
 
+/**
+ * The source slot starts from the translated slot's typography, shifted up by
+ * the default bilingual gap. Once persisted it keeps its own values, so later
+ * edits to either slot never move or restyle the other one.
+ */
+function normalizeSourceStyle(source, target) {
+  const input = source && typeof source === 'object' ? source : {};
+  const defaultGapY = round1(Math.max(0, target.positionY - SUBTITLE_SOURCE_ABOVE_GAP));
+  return {
+    fontFamily: cleanFontFamily(input.fontFamily) || target.fontFamily,
+    fontSize: round1(clampNumber(input.fontSize, 8, 120, target.fontSize)),
+    bold: typeof input.bold === 'boolean' ? input.bold : target.bold,
+    italic: typeof input.italic === 'boolean' ? input.italic : target.italic,
+    underline: typeof input.underline === 'boolean' ? input.underline : target.underline,
+    color: normalizeSubtitleColor(input.color, target.color),
+    letterSpacing: round1(clampNumber(input.letterSpacing, -5, 20, target.letterSpacing)),
+    outlineWidth: round1(clampNumber(input.outlineWidth, 0, 10, target.outlineWidth)),
+    shadow: round1(clampNumber(input.shadow, 0, 6, target.shadow)),
+    positionX: round1(clampNumber(input.positionX, 0, 100, target.positionX)),
+    positionY: round1(clampNumber(input.positionY, 0, 100, defaultGapY)),
+  };
+}
+
 /** Fill every field from the task's language/preset defaults, then clamp user input. */
 export function normalizeSubtitleStyle(input, { lang = 'zh', preset = 'landscape' } = {}) {
   const base = styleForPreset(preset, lang);
   const source = input && typeof input === 'object' ? input : {};
-  const marginV = clampNumber(base.marginV, 0, ASS_PLAY_RES_Y, 24);
-  return {
+  const target = {
     fontFamily: cleanFontFamily(source.fontFamily) || cleanFontFamily(base.fontName) || 'Arial',
     fontSize: round1(clampNumber(source.fontSize, 8, 120, base.fontSize ?? 20)),
     bold: source.bold === true,
@@ -93,12 +122,12 @@ export function normalizeSubtitleStyle(input, { lang = 'zh', preset = 'landscape
     outlineWidth: round1(clampNumber(source.outlineWidth, 0, 10, base.outline ?? 1)),
     shadow: round1(clampNumber(source.shadow, 0, 6, base.shadow ?? 0)),
     positionX: round1(clampNumber(source.positionX, 0, 100, 50)),
-    positionY: round1(clampNumber(
-      source.positionY,
-      0,
-      100,
-      ((ASS_PLAY_RES_Y - marginV) / ASS_PLAY_RES_Y) * 100,
-    )),
+    positionY: round1(clampNumber(source.positionY, 0, 100, defaultTargetPosition(base))),
+  };
+  return {
+    ...target,
+    showSourceSubtitle: source.showSourceSubtitle === true,
+    sourceStyle: normalizeSourceStyle(source.sourceStyle, target),
   };
 }
 
@@ -112,6 +141,38 @@ export function applySubtitleStylePreset(style, presetId, options = {}) {
   if (!preset) return current;
   const { id: _id, ...typography } = preset;
   return normalizeSubtitleStyle({ ...current, ...typography }, options);
+}
+
+/** Apply a typography preset to one slot only; both positions are preserved. */
+export function applySubtitleSlotPreset(style, slot, presetId, options = {}) {
+  const current = normalizeSubtitleStyle(style, options);
+  if (slot !== 'source') return applySubtitleStylePreset(current, presetId, options);
+  const preset = SUBTITLE_STYLE_PRESETS.find((item) => item.id === presetId);
+  if (!preset) return current;
+  const { id: _id, ...typography } = preset;
+  return normalizeSubtitleStyle({
+    ...current,
+    sourceStyle: { ...current.sourceStyle, ...typography },
+  }, options);
+}
+
+/**
+ * Toggle the source subtitle above the translated one. Enabling restores the
+ * documented default placement; disabling keeps the saved source typography
+ * and position for the next time it is enabled.
+ */
+export function setSourceSubtitleAbove(style, enabled, options = {}) {
+  const current = normalizeSubtitleStyle(style, options);
+  if (!enabled) return { ...current, showSourceSubtitle: false };
+  return normalizeSubtitleStyle({
+    ...current,
+    showSourceSubtitle: true,
+    sourceStyle: {
+      ...current.sourceStyle,
+      positionX: current.positionX,
+      positionY: current.positionY - SUBTITLE_SOURCE_ABOVE_GAP,
+    },
+  }, options);
 }
 
 export function isSubtitleStylePresetActive(style, presetId, options = {}) {
@@ -157,22 +218,12 @@ export function escapeAssText(value) {
     .replace(/\n/g, '\\N');
 }
 
-/**
- * Build a self-contained ASS file for the translated hard subtitles.
- * Every cue uses an explicit position so dragging in the preview maps to the
- * exported frame rather than to one of only nine alignment presets.
- */
-export function buildAss(cues, inputStyle, options = {}) {
-  const style = normalizeSubtitleStyle(inputStyle, options);
-  const playResX = ASS_PLAY_RES_X;
-  const playResY = ASS_PLAY_RES_Y;
-  const x = (style.positionX / 100) * playResX;
-  const y = (style.positionY / 100) * playResY;
+function buildAssStyleLine(name, style) {
   const primary = assColor(style.color);
   const outlineColor = assColor('#000000');
   const backColor = assColor('#000000', 64);
-  const styleLine = [
-    'Style: Default',
+  return [
+    `Style: ${name}`,
     style.fontFamily,
     style.fontSize,
     primary,
@@ -196,29 +247,57 @@ export function buildAss(cues, inputStyle, options = {}) {
     0,
     1,
   ].join(',');
+}
+
+function assPosition(style) {
+  const x = (style.positionX / 100) * ASS_PLAY_RES_X;
+  const y = (style.positionY / 100) * ASS_PLAY_RES_Y;
+  return `{\\an5\\pos(${x.toFixed(2)},${y.toFixed(2)})}`;
+}
+
+/**
+ * Build a self-contained ASS file for the translated hard subtitles.
+ * Every cue uses an explicit position so dragging in the preview maps to the
+ * exported frame rather than to one of only nine alignment presets. When the
+ * source subtitle is enabled, the ASS gets its own `Source` style and events;
+ * with it off, the output is unchanged.
+ */
+export function buildAss(cues, inputStyle, options = {}) {
+  const style = normalizeSubtitleStyle(inputStyle, options);
+  const showSource = style.showSourceSubtitle === true;
+  const styleLines = [buildAssStyleLine('Default', style)];
+  if (showSource) styleLines.push(buildAssStyleLine('Source', style.sourceStyle));
   const sorted = [...(cues ?? [])].sort((a, b) => (
     a.startMs - b.startMs || a.endMs - b.endMs || String(a.id ?? '').localeCompare(String(b.id ?? ''))
   ));
   const events = [];
   for (const cue of sorted) {
+    if (showSource) {
+      const sourceText = escapeAssText(String(cue.sourceText ?? '').trim());
+      if (sourceText) {
+        events.push(
+          `Dialogue: 0,${formatAssTime(cue.startMs)},${formatAssTime(cue.endMs)},Source,,0,0,0,,${assPosition(style.sourceStyle)}${sourceText}`,
+        );
+      }
+    }
     const text = escapeAssText(String(cue.targetText ?? '').trim());
     if (!text) continue;
     events.push(
-      `Dialogue: 0,${formatAssTime(cue.startMs)},${formatAssTime(cue.endMs)},Default,,0,0,0,,{\\an5\\pos(${x.toFixed(2)},${y.toFixed(2)})}${text}`,
+      `Dialogue: 0,${formatAssTime(cue.startMs)},${formatAssTime(cue.endMs)},Default,,0,0,0,,${assPosition(style)}${text}`,
     );
   }
   return [
     '[Script Info]',
     'ScriptType: v4.00+',
-    `PlayResX: ${playResX}`,
-    `PlayResY: ${playResY}`,
+    `PlayResX: ${ASS_PLAY_RES_X}`,
+    `PlayResY: ${ASS_PLAY_RES_Y}`,
     'WrapStyle: 0',
     'ScaledBorderAndShadow: yes',
     'YCbCr Matrix: TV.601',
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    styleLine,
+    ...styleLines,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',

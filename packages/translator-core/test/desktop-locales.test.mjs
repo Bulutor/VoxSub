@@ -58,6 +58,10 @@ test('new timeline and subtitle-style labels exist in every locale', () => {
   const requiredEditor = [
     'gapBefore', 'gapAfter', 'timelineKeyHint', 'timeOverlap', 'timeTooShort', 'sourceContext',
     'resizeColumns', 'resizeColumnsHint', 'resizeTimeline', 'resizeTimelineHint',
+    'playbackRate', 'playbackRateHint', 'seekStep', 'seekStepHint', 'shortcutHint',
+  ];
+  const requiredStyle = [
+    'slotLabel', 'slotSource', 'slotTarget', 'sourceAbove', 'sourceAboveHint', 'enableSourceFirst',
   ];
   for (const locale of LOCALES) {
     const json = JSON.parse(readLocale(locale));
@@ -65,6 +69,12 @@ test('new timeline and subtitle-style labels exist in every locale', () => {
       assert.equal(typeof json.editor[key], 'string', `${locale}: editor.${key}`);
       assert.ok(json.editor[key].trim().length > 0, `${locale}: editor.${key} is empty`);
     }
+    for (const key of requiredStyle) {
+      assert.equal(typeof json.subtitleStyle[key], 'string', `${locale}: subtitleStyle.${key}`);
+      assert.ok(json.subtitleStyle[key].trim().length > 0, `${locale}: subtitleStyle.${key} is empty`);
+    }
+    assert.ok(json.subtitleStyle.scope.includes('{{slot}}'), `${locale}: scope must name the active slot`);
+    assert.ok(json.subtitleStyle.positionHint.includes('{{slot}}'), `${locale}: position hint must name the active slot`);
     assert.equal(Object.keys(json.subtitleStyle.presets).length, 9);
     assert.equal(Object.keys(json.subtitleStyle.positionPoints).length, 9);
   }

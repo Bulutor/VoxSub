@@ -187,6 +187,10 @@ function buildConfigMarkdown(ctx) {
           ? `${asr.gapFill.gaps?.length ?? 0} 处语音无字幕，补回 ${asr.gapFill.added ?? 0} 条（${gapFilled} 处已补齐${gapResidual ? `，${gapResidual} 处仍缺` : ''}）`
           : `${asr.gapFill.gaps?.length ?? 0} 个空档，补回 ${asr.gapFill.added ?? 0} 条（${gapFilled} 段有内容）`
         : '关闭';
+  const sourceStyleText = style?.showSourceSubtitle && style.sourceStyle
+    ? `原文副字幕 ${style.sourceStyle.fontFamily || '—'} ${style.sourceStyle.fontSize ?? ''}`.trim()
+      + ` · ${style.sourceStyle.color} · 位置 ${style.sourceStyle.positionX}% / ${style.sourceStyle.positionY}%`
+    : null;
   const styleText = style
     ? [
       options.stylePreset || 'landscape',
@@ -197,6 +201,7 @@ function buildConfigMarkdown(ctx) {
       style.underline ? '下划线' : null,
       `字距 ${style.letterSpacing ?? 0}`,
       `位置 ${style.positionX ?? 50}% / ${style.positionY ?? 50}%`,
+      sourceStyleText,
     ].filter(Boolean).join(' · ')
     : '—';
   const calibrationText = [

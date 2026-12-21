@@ -13,12 +13,20 @@ import AiChatReview from './AiChatReview';
 import GlossaryUnify from './GlossaryUnify';
 import SubtitlePreviewOverlay from './SubtitlePreviewOverlay';
 import SubtitleStylePanel from './SubtitleStylePanel';
+import VideoRateMenu from './VideoRateMenu';
 import { formatClock, parseClock } from '../time';
 import { validateCueTiming } from '../subtitleTiming';
 import {
-  applySubtitleStylePreset,
+  applySubtitleSlotPreset,
   defaultSubtitleStyle,
+  setSourceSubtitleAbove,
 } from '../../../../../packages/translator-core/src/subtitle-style.mjs';
+import {
+  DEFAULT_PLAYBACK_RATE,
+  DEFAULT_SEEK_STEP_MS,
+  SEEK_STEP_OPTIONS_MS,
+  seekTargetMs,
+} from '../playbackControls';
 import {
   computeEditorLayout,
   loadEditorLayout,
@@ -220,6 +228,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const [cues, setCues] = useState([]);
   const [style, setStyle] = useState(null);
   const [inspectorTab, setInspectorTab] = useState('style');
+  const [activeSlot, setActiveSlot] = useState('target');
   const [stage, setStage] = useState({ left: 0, top: 0, width: 0, height: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -235,6 +244,9 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [durationMs, setDurationMs] = useState(0);
+  const [seekStepMs, setSeekStepMs] = useState(DEFAULT_SEEK_STEP_MS);
+  const [playbackRate, setPlaybackRate] = useState(DEFAULT_PLAYBACK_RATE);
+  const [rateMenuOpen, setRateMenuOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [confirm, setConfirm] = useState(null);
   const [review, setReview] = useState({ exists: false });
@@ -278,6 +290,10 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     setStyle(null);
     styleRef.current = null;
     setInspectorTab('style');
+    setActiveSlot('target');
+    setSeekStepMs(DEFAULT_SEEK_STEP_MS);
+    setPlaybackRate(DEFAULT_PLAYBACK_RATE);
+    setRateMenuOpen(false);
     setStage({ left: 0, top: 0, width: 0, height: 0 });
     window.voxsub.getTranslation(jobId)
       .then((data) => {
@@ -377,47 +393,94 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     return pending;
   }, [jobId]);
 
-  const updateStyle = useCallback((patch) => {
+  const updateSlotStyle = useCallback((slot, patch) => {
     const prev = styleRef.current;
     if (!prev) return;
-    const next = { ...prev, ...patch };
+    const next = slot === 'source'
+      ? { ...prev, sourceStyle: { ...prev.sourceStyle, ...patch } }
+      : { ...prev, ...patch };
     styleRef.current = next;
     setStyle(next);
     bump();
   }, [bump]);
 
+  const updateActiveSlotStyle = useCallback((patch) => {
+    updateSlotStyle(activeSlot, patch);
+  }, [activeSlot, updateSlotStyle]);
+
   const applyStylePreset = useCallback((presetId) => {
     if (!styleRef.current) return;
-    const next = applySubtitleStylePreset(styleRef.current, presetId, {
+    const next = applySubtitleSlotPreset(styleRef.current, activeSlot, presetId, {
       lang: doc?.targetLang,
       preset: doc?.stylePreset,
     });
     styleRef.current = next;
     setStyle(next);
     bump();
-  }, [bump, doc?.stylePreset, doc?.targetLang]);
+  }, [activeSlot, bump, doc?.stylePreset, doc?.targetLang]);
 
   const resetStyle = useCallback(() => {
     if (!styleRef.current) return;
+    const prev = styleRef.current;
     const defaults = defaultSubtitleStyle(doc?.targetLang, doc?.stylePreset);
-    const next = {
-      ...defaults,
-      positionX: styleRef.current.positionX,
-      positionY: styleRef.current.positionY,
-    };
+    const next = activeSlot === 'source'
+      ? {
+        ...prev,
+        sourceStyle: {
+          ...defaults.sourceStyle,
+          positionX: prev.sourceStyle.positionX,
+          positionY: prev.sourceStyle.positionY,
+        },
+      }
+      : {
+        ...defaults,
+        positionX: prev.positionX,
+        positionY: prev.positionY,
+        showSourceSubtitle: prev.showSourceSubtitle,
+        sourceStyle: prev.sourceStyle,
+      };
     styleRef.current = next;
     setStyle(next);
     bump();
-  }, [bump, doc?.stylePreset, doc?.targetLang]);
+  }, [activeSlot, bump, doc?.stylePreset, doc?.targetLang]);
 
   const resetPosition = useCallback(() => {
+    const prev = styleRef.current;
+    if (!prev) return;
+    if (activeSlot === 'source') {
+      const next = setSourceSubtitleAbove(prev, true, {
+        lang: doc?.targetLang,
+        preset: doc?.stylePreset,
+      });
+      styleRef.current = next;
+      setStyle(next);
+      bump();
+      return;
+    }
     const defaults = defaultSubtitleStyle(doc?.targetLang, doc?.stylePreset);
-    updateStyle({ positionX: defaults.positionX, positionY: defaults.positionY });
-  }, [doc?.stylePreset, doc?.targetLang, updateStyle]);
+    updateSlotStyle('target', { positionX: defaults.positionX, positionY: defaults.positionY });
+  }, [activeSlot, bump, doc?.stylePreset, doc?.targetLang, updateSlotStyle]);
 
   const bottomCenter = useCallback(() => {
-    updateStyle({ positionX: 50, positionY: 88 });
-  }, [updateStyle]);
+    updateSlotStyle(activeSlot, { positionX: 50, positionY: 88 });
+  }, [activeSlot, updateSlotStyle]);
+
+  const toggleSourceSubtitle = useCallback((enabled) => {
+    const prev = styleRef.current;
+    if (!prev) return;
+    const next = setSourceSubtitleAbove(prev, enabled, {
+      lang: doc?.targetLang,
+      preset: doc?.stylePreset,
+    });
+    styleRef.current = next;
+    setStyle(next);
+    setActiveSlot(enabled ? 'source' : 'target');
+    bump();
+  }, [bump, doc?.targetLang, doc?.stylePreset]);
+
+  useEffect(() => {
+    if (activeSlot === 'source' && !style?.showSourceSubtitle) setActiveSlot('target');
+  }, [activeSlot, style?.showSourceSubtitle]);
 
   useEffect(() => {
     if (!dirty) return undefined;
@@ -430,6 +493,13 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     registerFlush(async () => (dirty ? saveNow() : true));
     return () => registerFlush(null);
   }, [dirty, registerFlush, saveNow]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.defaultPlaybackRate = playbackRate;
+    video.playbackRate = playbackRate;
+  }, [playbackRate, doc?.previewFile, loading, videoError]);
 
   const handleClose = useCallback(async () => {
     if (dirty) {
@@ -638,6 +708,17 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
       video.pause();
     }
   }, []);
+
+  const seekBy = useCallback((deltaMs) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const fromMs = Math.round((Number(video.currentTime) || 0) * 1000);
+    const limitMs = durationMs > 0
+      ? durationMs
+      : Math.round((Number(video.duration) || 0) * 1000);
+    // seek() never pauses the video, so arrows keep the current play state.
+    seek(seekTargetMs(fromMs, deltaMs, limitMs));
+  }, [durationMs, seek]);
 
   const toggleMute = useCallback(() => {
     const video = videoRef.current;
@@ -892,6 +973,27 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     return () => window.removeEventListener('keydown', onKey);
   }, [confirm, handleClose, glossaryOpen, reviewOpen]);
 
+  useEffect(() => {
+    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen) return undefined;
+    const onPlaybackKey = (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const { key } = event;
+      if (key === ' ' && event.repeat) return;
+      if (key !== ' ' && key !== 'Spacebar' && key !== 'ArrowLeft' && key !== 'ArrowRight') return;
+      if (typeof event.target?.closest === 'function' && event.target.closest(
+        'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], .ed-timeline, .ed-resizer',
+      )) return;
+      if (!videoRef.current) return;
+      event.preventDefault();
+      if (key === 'ArrowLeft') seekBy(-seekStepMs);
+      else if (key === 'ArrowRight') seekBy(seekStepMs);
+      else togglePlayback();
+    };
+    window.addEventListener('keydown', onPlaybackKey);
+    return () => window.removeEventListener('keydown', onPlaybackKey);
+  }, [confirm, glossaryOpen, rateMenuOpen, reviewOpen, seekBy, seekStepMs, togglePlayback]);
+
   const saveLabel = saving === 'saving'
     ? t('editor.saving')
     : dirty
@@ -1059,7 +1161,11 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                 {t('editor.follow')}
               </label>
             </div>
-            <div className="ed-video-player" ref={videoPlayerRef}>
+            <div
+              className="ed-video-player"
+              ref={videoPlayerRef}
+              aria-keyshortcuts="Space ArrowLeft ArrowRight"
+            >
               <div className="ed-video-wrap" ref={videoWrapRef}>
                 {doc?.previewFile && (
                   <video
@@ -1080,6 +1186,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                       const value = Number(video.duration);
                       if (Number.isFinite(value) && value > 0) setDurationMs(Math.round(value * 1000));
                       if (!video.videoWidth) setVideoError(true);
+                      video.playbackRate = playbackRate;
                       if (initialSeekRef.current) {
                         initialSeekRef.current = false;
                         video.pause();
@@ -1096,7 +1203,8 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                   style={style}
                   stage={stage}
                   interactive={inspectorTab === 'position'}
-                  onPositionChange={updateStyle}
+                  activeSlot={activeSlot}
+                  onPositionChange={updateSlotStyle}
                 />
               </div>
               <div className="ed-video-controls">
@@ -1142,6 +1250,38 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                   ⛶
                 </button>
               </div>
+              <div className="ed-video-options">
+                <div className="ed-seek-steps" role="group" aria-label={t('editor.seekStep')}>
+                  <span className="ed-video-option-label">{t('editor.seekStep')}</span>
+                  {SEEK_STEP_OPTIONS_MS.map((ms) => (
+                    <button
+                      key={ms}
+                      type="button"
+                      className={`ed-seek-step${seekStepMs === ms ? ' active' : ''}`}
+                      aria-pressed={seekStepMs === ms}
+                      title={t('editor.seekStepHint', { seconds: ms / 1000 })}
+                      onClick={() => setSeekStepMs(ms)}
+                    >
+                      {ms / 1000}s
+                    </button>
+                  ))}
+                </div>
+                <span
+                  className="ed-video-keys"
+                  title={t('editor.shortcutHint', { seconds: seekStepMs / 1000 })}
+                >
+                  {t('editor.shortcutHint', { seconds: seekStepMs / 1000 })}
+                </span>
+                <div className="ed-video-rate">
+                  <span className="ed-video-option-label">{t('editor.playbackRate')}</span>
+                  <VideoRateMenu
+                    key={jobId}
+                    value={playbackRate}
+                    onChange={setPlaybackRate}
+                    onOpenChange={setRateMenuOpen}
+                  />
+                </div>
+              </div>
             </div>
             {videoError && <div className="ed-video-error">{t('editor.videoUnavailable')}</div>}
             <div className="ed-side-info">
@@ -1152,9 +1292,12 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
             </div>
             <SubtitleStylePanel
               style={style}
+              slot={activeSlot}
+              onSlotChange={setActiveSlot}
+              onToggleSource={toggleSourceSubtitle}
               tab={inspectorTab}
               onTabChange={handleInspectorTab}
-              onChange={updateStyle}
+              onChange={updateActiveSlotStyle}
               onApplyPreset={applyStylePreset}
               onResetStyle={resetStyle}
               onResetPosition={resetPosition}

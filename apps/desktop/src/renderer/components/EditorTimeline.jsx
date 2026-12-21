@@ -18,6 +18,7 @@ import {
   snapDragTiming,
   timingGaps,
 } from '../subtitleTiming';
+import { minorTickStep, tickStep } from '../timelineRuler';
 
 const CUE_INSET = 1;
 const ZOOM_MIN = 1;
@@ -59,14 +60,6 @@ function computeDefaultZoom(cues) {
     best = Math.max(best, neededBoxWidth / durationSec);
   }
   return Math.min(ZOOM_MAX, Math.max(DEFAULT_MIN_ZOOM, Math.ceil(best)));
-}
-
-function tickStep(zoom) {
-  if (zoom >= 24) return 1000;
-  if (zoom >= 12) return 2000;
-  if (zoom >= 6) return 5000;
-  if (zoom >= 3) return 10_000;
-  return 30_000;
 }
 
 export default function EditorTimeline({
@@ -137,6 +130,7 @@ export default function EditorTimeline({
     for (let ms = 0; ms <= totalMs; ms += step) list.push(ms);
     return list;
   }, [zoom, totalMs]);
+  const minorMs = useMemo(() => minorTickStep(tickStep(zoom), zoom), [zoom]);
 
   useEffect(() => {
     if (defaultZoomRef.current || !cues.length) return;
@@ -487,6 +481,13 @@ export default function EditorTimeline({
       <div className="ed-timeline-scroll" ref={scrollRef} onClick={trackClick}>
         <div className="ed-timeline-inner" style={{ width }}>
           <div className="ed-ruler">
+            {minorMs < tickStep(zoom) && (
+              <div
+                className="ed-ruler-minor"
+                aria-hidden="true"
+                style={{ '--minor-tick-step': `${minorMs * pxPerMs}px` }}
+              />
+            )}
             {ticks.map((ms) => (
               <span key={ms} className="ed-tick mono" style={{ left: ms * pxPerMs }}>
                 {formatTick(ms)}
