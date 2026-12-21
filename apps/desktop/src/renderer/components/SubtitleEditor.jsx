@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import EditorTimeline from './EditorTimeline';
+import EditorResizeHandle from './EditorResizeHandle';
 import AiChatReview from './AiChatReview';
 import GlossaryUnify from './GlossaryUnify';
 import SubtitlePreviewOverlay from './SubtitlePreviewOverlay';
@@ -18,6 +19,15 @@ import {
   applySubtitleStylePreset,
   defaultSubtitleStyle,
 } from '../../../../../packages/translator-core/src/subtitle-style.mjs';
+import {
+  computeEditorLayout,
+  loadEditorLayout,
+  resetEditorColumns,
+  resetEditorTimeline,
+  saveEditorLayout,
+  withEditorLeftWidth,
+  withEditorTimelineHeight,
+} from '../editorLayout';
 
 function basename(filePath) {
   return String(filePath ?? '').split(/[\\/]/).pop() || '';
@@ -231,15 +241,28 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const [reviewOpen, setReviewOpen] = useState(false);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [notice, setNotice] = useState('');
+  const [layoutPreference, setLayoutPreference] = useState(() => loadEditorLayout());
+  const [layoutViewport, setLayoutViewport] = useState({ mainWidth: 0, workspaceHeight: 0 });
+  const [resizingPane, setResizingPane] = useState(null);
   const videoRef = useRef(null);
   const videoWrapRef = useRef(null);
   const videoPlayerRef = useRef(null);
+  const workspaceRef = useRef(null);
+  const mainPaneRef = useRef(null);
+  const layoutPreferenceRef = useRef(layoutPreference);
+  const resizeDragRef = useRef(null);
   const listRef = useRef(null);
   const cuesRef = useRef([]);
   const styleRef = useRef(null);
   const versionRef = useRef(0);
   const saveChainRef = useRef(Promise.resolve(true));
   const initialSeekRef = useRef(true);
+  layoutPreferenceRef.current = layoutPreference;
+
+  const effectiveLayout = useMemo(
+    () => computeEditorLayout(layoutPreference, layoutViewport),
+    [layoutPreference, layoutViewport],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -469,6 +492,131 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
       video?.removeEventListener('resize', measureVideoStage);
     };
   }, [doc?.previewFile, loading, videoError, measureVideoStage]);
+
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    const main = mainPaneRef.current;
+    if (!workspace || !main) return undefined;
+    const measure = () => {
+      const mainWidth = main.clientWidth;
+      const workspaceHeight = workspace.clientHeight;
+      setLayoutViewport((prev) => (
+        prev.mainWidth === mainWidth && prev.workspaceHeight === workspaceHeight
+          ? prev
+          : { mainWidth, workspaceHeight }
+      ));
+    };
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(workspace);
+    observer?.observe(main);
+    window.addEventListener('resize', measure);
+    const frame = requestAnimationFrame(measure);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (resizingPane) return;
+    saveEditorLayout(layoutPreference);
+  }, [layoutPreference, resizingPane]);
+
+  const applyLayoutPreference = useCallback((next) => {
+    layoutPreferenceRef.current = next;
+    setLayoutPreference(next);
+  }, []);
+
+  const startPaneResize = useCallback((kind, event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic pointer events have no capture target; the drag still works.
+    }
+    resizeDragRef.current = {
+      kind,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startLeft: effectiveLayout.leftWidth,
+      startTimeline: effectiveLayout.timelineHeight,
+    };
+    setResizingPane(kind);
+  }, [effectiveLayout.leftWidth, effectiveLayout.timelineHeight]);
+
+  const movePaneResize = useCallback((event) => {
+    const drag = resizeDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const current = layoutPreferenceRef.current;
+    let next;
+    if (drag.kind === 'columns') {
+      next = withEditorLeftWidth(
+        current,
+        effectiveLayout,
+        drag.startLeft + event.clientX - drag.startX,
+      );
+      if (next.leftRatio === current.leftRatio) return;
+    } else {
+      next = withEditorTimelineHeight(
+        current,
+        effectiveLayout,
+        drag.startTimeline - (event.clientY - drag.startY),
+      );
+      if (next.timelineHeight === current.timelineHeight) return;
+    }
+    applyLayoutPreference(next);
+  }, [applyLayoutPreference, effectiveLayout]);
+
+  const finishPaneResize = useCallback((event) => {
+    const drag = resizeDragRef.current;
+    if (!drag) return;
+    if (event?.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+    resizeDragRef.current = null;
+    setResizingPane(null);
+    if (event?.type !== 'lostpointercapture') {
+      try {
+        event?.currentTarget?.releasePointerCapture?.(event.pointerId);
+      } catch {
+        // Pointer capture may already have been released by the browser.
+      }
+    }
+  }, []);
+
+  const handleResizeKeyDown = useCallback((kind, event) => {
+    const step = event.shiftKey ? 48 : 16;
+    let delta;
+    if (kind === 'columns') {
+      if (event.key === 'ArrowLeft') delta = -step;
+      else if (event.key === 'ArrowRight') delta = step;
+      else return;
+    } else if (event.key === 'ArrowUp') delta = step;
+    else if (event.key === 'ArrowDown') delta = -step;
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+    const current = layoutPreferenceRef.current;
+    const latest = computeEditorLayout(current, layoutViewport);
+    const next = kind === 'columns'
+      ? withEditorLeftWidth(current, latest, latest.leftWidth + delta)
+      : withEditorTimelineHeight(current, latest, latest.timelineHeight + delta);
+    applyLayoutPreference(next);
+  }, [applyLayoutPreference, layoutViewport]);
+
+  const resetPaneSize = useCallback((kind, event) => {
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    const current = layoutPreferenceRef.current;
+    applyLayoutPreference(
+      kind === 'columns' ? resetEditorColumns(current) : resetEditorTimeline(current),
+    );
+  }, [applyLayoutPreference]);
 
   const seek = useCallback((ms, { pause = false } = {}) => {
     const value = Math.max(0, Math.round(Number(ms) || 0));
@@ -756,6 +904,23 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     { key: 'empty', label: t('editor.filterEmpty'), count: stats.empty },
     { key: 'edited', label: t('editor.filterEdited'), count: stats.edited },
   ];
+  const leftPaneStyle = layoutViewport.mainWidth > 0
+    ? { flex: `0 0 ${effectiveLayout.leftWidth}px`, width: effectiveLayout.leftWidth }
+    : undefined;
+  const rightPaneStyle = layoutViewport.mainWidth > 0
+    ? { flex: `0 0 ${effectiveLayout.rightWidth}px`, width: effectiveLayout.rightWidth }
+    : undefined;
+  const timelinePaneStyle = layoutViewport.workspaceHeight > 0
+    ? { height: effectiveLayout.timelineHeight }
+    : undefined;
+  const workspaceClass = [
+    'ed-workspace',
+    resizingPane === 'columns' ? 'resizing-columns' : '',
+    resizingPane === 'timeline' ? 'resizing-timeline' : '',
+  ].filter(Boolean).join(' ');
+  const listPaneClass = effectiveLayout.leftWidth > 0 && effectiveLayout.leftWidth < 820
+    ? 'ed-list-wrap narrow'
+    : 'ed-list-wrap';
 
   return (
     <div className="editor-overlay" role="dialog" aria-modal="true">
@@ -821,8 +986,9 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
           </div>
         )}
 
-        <div className="ed-main">
-          <div className="ed-list-wrap">
+        <div className={workspaceClass} ref={workspaceRef}>
+        <div className="ed-main" ref={mainPaneRef}>
+          <div className={listPaneClass} style={leftPaneStyle}>
             <div className="ed-toolbar">
               <div className="ed-tabs">
                 {filters.map((item) => (
@@ -865,7 +1031,23 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
             )}
           </div>
 
-          <aside className="ed-side">
+          <EditorResizeHandle
+            axis="vertical"
+            label={t('editor.resizeColumns')}
+            title={t('editor.resizeColumnsHint')}
+            dragging={resizingPane === 'columns'}
+            valueNow={Math.round(effectiveLayout.leftWidth)}
+            valueMin={effectiveLayout.leftMin}
+            valueMax={Math.max(effectiveLayout.leftMin, effectiveLayout.leftMax)}
+            onPointerDown={(event) => startPaneResize('columns', event)}
+            onPointerMove={movePaneResize}
+            onPointerUp={finishPaneResize}
+            onPointerCancel={finishPaneResize}
+            onKeyDown={(event) => handleResizeKeyDown('columns', event)}
+            onDoubleClick={(event) => resetPaneSize('columns', event)}
+          />
+
+          <aside className="ed-side" style={rightPaneStyle}>
             <div className="ed-side-head">
               <span>{t('editor.preview')}</span>
               <label className="ed-follow">
@@ -982,20 +1164,39 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
           </aside>
         </div>
 
-        <EditorTimeline
-          cues={cues}
-          durationMs={durationMs}
-          videoFile={doc?.previewFile || ''}
-          videoName={basename(doc?.input || doc?.previewFile || '')}
-          selectedId={selectedId}
-          activeId={activeCue?.id ?? null}
-          currentMs={currentMs}
-          playing={playing}
-          revealTick={timelineRevealTick}
-          onChangeTime={updateCueTiming}
-          onSelect={selectCue}
-          onSeek={seek}
+        <EditorResizeHandle
+          axis="horizontal"
+          label={t('editor.resizeTimeline')}
+          title={t('editor.resizeTimelineHint')}
+          dragging={resizingPane === 'timeline'}
+          valueNow={Math.round(effectiveLayout.timelineHeight)}
+          valueMin={effectiveLayout.timelineMin}
+          valueMax={Math.max(effectiveLayout.timelineMin, effectiveLayout.timelineMax)}
+          onPointerDown={(event) => startPaneResize('timeline', event)}
+          onPointerMove={movePaneResize}
+          onPointerUp={finishPaneResize}
+          onPointerCancel={finishPaneResize}
+          onKeyDown={(event) => handleResizeKeyDown('timeline', event)}
+          onDoubleClick={(event) => resetPaneSize('timeline', event)}
         />
+
+        <div className="ed-timeline-pane" style={timelinePaneStyle}>
+          <EditorTimeline
+            cues={cues}
+            durationMs={durationMs}
+            videoFile={doc?.previewFile || ''}
+            videoName={basename(doc?.input || doc?.previewFile || '')}
+            selectedId={selectedId}
+            activeId={activeCue?.id ?? null}
+            currentMs={currentMs}
+            playing={playing}
+            revealTick={timelineRevealTick}
+            onChangeTime={updateCueTiming}
+            onSelect={selectCue}
+            onSeek={seek}
+          />
+        </div>
+        </div>
       </div>
 
       {reviewOpen && (

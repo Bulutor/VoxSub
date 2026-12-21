@@ -14,7 +14,7 @@ VoxSub is a Windows desktop subtitle tool: import a video, let it run speech rec
 
 ## Download & install
 
-- **Installer (Windows 10/11 x64)**: [download the latest VoxSub](https://github.com/Bulutor/VoxSub/releases/latest) → `VoxSub-0.2.0-x64.exe`. Run it and choose your installation folder in the wizard.
+- **Installer (Windows 10/11 x64)**: [download the latest VoxSub](https://github.com/Bulutor/VoxSub/releases/latest) → `VoxSub-0.3.0-x64.exe`. Run it and choose your installation folder in the wizard.
 - The NSIS installer lets you pick the folder; the new logo is used for the installer, shortcuts and the application window.
 - The installer is not code-signed yet, so Windows SmartScreen may show “Unknown publisher”. Check the download source and choose “Run anyway”.
 - Bundled: FFmpeg, a portable Python runtime, the faster-whisper worker and the translation core. **Ollama, translation models and speech models** are downloaded on demand into the install folder by the in-app wizard (next section).
@@ -85,11 +85,17 @@ When a job is “Ready to calibrate”, click **Calibrate subtitles** (Fig. 1 �
 
 ![Subtitle calibration](docs/readme/03-editor-zh.png)
 
-**Figure 3 — Subtitle editor.** ① Top actions: back, **Unify glossary**, **AI chat check**, Generate files; ② quick filters: All / Needs work / Empty / Edited; ③ per-cue editing: timing, source text, translation and per-cue split/merge/delete actions. Source and translation are editable; timings can be typed. ④ Original video preview with live translation styling and custom playback controls; ⑤ timeline: click to seek, drag blocks or both edge handles to change start/end; ⑥ right-side **Subtitle style / Position** inspector.
+**Figure 3 — Subtitle editor.** ① Top actions: back, **Unify glossary**, **AI chat check**, Generate files; ② quick filters: All / Needs work / Empty / Edited; ③ per-cue editing: timing, source text, translation and per-cue split/merge/delete actions. Source and translation are editable; timings can be typed. ④ Original video preview with live translation styling and custom playback controls; ⑤ timeline: click to seek, drag blocks or both edge handles to change start/end; ⑥ right-side **Subtitle style / Position** inspector. Thin dividers with grab handles between the columns and above the timeline resize all three areas.
+
+![Resizable editor panes](docs/readme/09-editor-resizable-zh.png)
+
+**Figure 9 — Resizable panes and a four-row timeline.** The screenshot narrows the left list, widens the preview/style column, and raises the timeline to 300 px. With two genuinely overlapping cues, the fixed 28 px source/translation bars use a second group only for that overlap; all four bars and the video thumbnail strip remain fully visible without vertical scrolling. Dividers support dragging, arrow-key nudges and double-click reset, and the packaged build restored this layout after restart.
 
 - **Subtitle timeline**: keep direct timecode entry and block dragging; dragging changes only the current cue and allows gaps before and after it. Edits enforce a 100 ms minimum duration and reject overlap with neighbouring cues. Dragging snaps to the playhead, whole seconds and adjacent edges. With a timeline cue focused, ←/→ moves 100 ms, Shift+←/→ trims the end and Alt+←/→ trims the start. The toolbar shows the selected cue's gaps. Legacy drafts that already contain overlapping cues are not silently moved; resolve those overlaps before further fine-tuning.
 - **Subtitle style**: the right panel applies one set of typography to all translated cues — font, size, bold/italic/underline, colour, letter spacing and eight presets — with live preview and autosave into the task draft.
 - **Subtitle position**: on the Position tab, drag the translation in the preview (or use arrow keys). It supports 3×3 snapping, bottom-center, reset and X/Y percentage fields; switching cues keeps the whole-track style. Style and position apply only to the translated hard-subtitle video (`02_translated_hardsub.mp4`) and editor preview. The original track, SRT and soft subtitles stay unchanged; soft-subtitle jobs show a notice that these settings are not written to the soft track.
+- **Resizable panes**: drag the divider between the left list and the preview to change their widths, or drag the divider above the timeline to change its height. The active divider glows cyan; it is keyboard-focusable, arrow keys move it by 16 px (Shift = 48 px), and double-click restores the default. Minimums are 480 px for the list, 380 px for the preview/style column, 192 px for the timeline (default 208 px, maximum 300 px), and 250 px for the main workspace; the effective sizes clamp automatically when the window, error banner or notice bar changes. A narrow list hides the toolbar hint and tightens its columns; both panels scroll vertically and the timeline scrolls horizontally/vertically as needed. The preference is stored globally in `localStorage` (`voxsub.editor-layout.v1`), persists across tasks and restarts, and is never written into task drafts.
+- **Compact bars and a four-row limit**: each cue still draws a source/translation pair, but each bar has a fixed 28 px height (5 px row gap, 10 px group gap) and never stretches with the pane. Only genuinely overlapping cues enter the second group; sequential cues stay in the first group. That gives at most four vertical bars (two complete bilingual cues). Dragging the timeline from its 208 px default to about 274 px or more fits both groups and the video thumbnail strip without vertical scrolling; the 300 px maximum keeps the extra space useful. Overlap deeper than two groups wraps deterministically into the two visible groups and remains reachable by scrolling.
 - Insert, split, merge and delete cues, or type a timecode directly.
 - **Unify glossary**: scans subtitles with `source term=unified translation`, previews old → unified phrasing, and writes back only after you confirm. The glossary is saved into the task and included in AI chat check files/prompts. Cues it cannot rewrite automatically appear as “Needs unification” for manual editing or AI chat checking.
 - Click **Generate files** when done.
@@ -160,7 +166,7 @@ npm start          # launch Electron with the production bundle
 ```
 
 ```powershell
-# Build the NSIS installer: apps\desktop\release\VoxSub-0.2.0-x64.exe
+# Build the NSIS installer: apps\desktop\release\VoxSub-0.3.0-x64.exe
 cd VoxSub\apps\desktop
 npm run dist:nsis
 

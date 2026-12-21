@@ -2,17 +2,23 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatClock, formatTick } from '../time';
 import {
+  TIMELINE_CUE_HEIGHT as CUE_HEIGHT,
+  TIMELINE_GROUP_GAP as GROUP_GAP,
+  TIMELINE_MAX_GROUPS as MAX_GROUPS,
+  TIMELINE_ROW_GAP as ROW_GAP,
+  TIMELINE_RULER_HEIGHT as RULER_HEIGHT,
+  TIMELINE_VIDEO_GAP as VIDEO_TRACK_GAP,
+  TIMELINE_VIDEO_HEIGHT as VIDEO_TRACK_HEIGHT,
+  assignTimelineLanes,
+  timelineLaneCount,
+} from '../timelineLayout';
+import {
   NUDGE_STEP_MS,
   nudgeCueTiming,
   snapDragTiming,
   timingGaps,
 } from '../subtitleTiming';
 
-const MAX_GROUPS = 3;
-const CUE_HEIGHT = 38;
-const ROW_GAP = 6;
-const GROUP_GAP = 12;
-const RULER_HEIGHT = 24;
 const CUE_INSET = 1;
 const ZOOM_MIN = 1;
 const ZOOM_MAX = 240;
@@ -20,8 +26,6 @@ const DEFAULT_MIN_ZOOM = 10;
 const DEFAULT_MAX_TEXT_LINES = 4;
 const CUE_TEXT_CHROME = 40;
 const ZOOM_SLIDER_STEPS = 1000;
-const VIDEO_TRACK_GAP = 10;
-const VIDEO_TRACK_HEIGHT = 52;
 const VIDEO_TRACK_HEAD = 18;
 const VIDEO_TILE_WIDTH = 76;
 const EDGE_SCROLL_ZONE = 56;
@@ -55,21 +59,6 @@ function computeDefaultZoom(cues) {
     best = Math.max(best, neededBoxWidth / durationSec);
   }
   return Math.min(ZOOM_MAX, Math.max(DEFAULT_MIN_ZOOM, Math.ceil(best)));
-}
-
-function assignLanes(cues) {
-  const laneEnds = [];
-  const lanes = new Map();
-  for (const cue of cues) {
-    let lane = laneEnds.findIndex((end) => end <= cue.startMs + 1);
-    if (lane === -1) {
-      lane = laneEnds.length;
-      laneEnds.push(0);
-    }
-    laneEnds[lane] = cue.endMs;
-    lanes.set(cue.id, lane % MAX_GROUPS);
-  }
-  return lanes;
 }
 
 function tickStep(zoom) {
@@ -119,12 +108,8 @@ export default function EditorTimeline({
   const pxPerMs = zoom / 1000;
   const baseWidth = Math.max(600, totalMs * pxPerMs + 60);
   const width = baseWidth + pagingTail;
-  const lanes = useMemo(() => assignLanes(cues), [cues]);
-  const laneCount = useMemo(() => {
-    let highest = -1;
-    for (const lane of lanes.values()) highest = Math.max(highest, lane);
-    return Math.max(1, Math.min(MAX_GROUPS, highest + 1));
-  }, [lanes]);
+  const lanes = useMemo(() => assignTimelineLanes(cues, { maxGroups: MAX_GROUPS }), [cues]);
+  const laneCount = useMemo(() => timelineLaneCount(lanes, MAX_GROUPS), [lanes]);
   const laneCues = useMemo(() => {
     const groups = Array.from({ length: laneCount }, () => []);
     cues.forEach((cue, index) => {

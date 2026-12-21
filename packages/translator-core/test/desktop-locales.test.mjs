@@ -57,6 +57,7 @@ test('the review-mode and AI chat review namespaces have matching keys in all th
 test('new timeline and subtitle-style labels exist in every locale', () => {
   const requiredEditor = [
     'gapBefore', 'gapAfter', 'timelineKeyHint', 'timeOverlap', 'timeTooShort', 'sourceContext',
+    'resizeColumns', 'resizeColumnsHint', 'resizeTimeline', 'resizeTimelineHint',
   ];
   for (const locale of LOCALES) {
     const json = JSON.parse(readLocale(locale));

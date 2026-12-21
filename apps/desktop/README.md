@@ -8,7 +8,7 @@ Electron + React + Vite 桌面端。**安装、使用步骤、全部参数、AI 
 apps/desktop/
 ├─ build/logo.png / icon.png / icon.ico   新 logo 源图与多尺寸应用图标
 ├─ scripts/
-│  ├─ dev-electron.mjs                    启动本地 Electron
+│  ├─ dev-electron.mjs                    启动 Electron；开发时监听主进程源码并自动重启
 │  ├─ electron-runtime.mjs                低完整性环境下复制 Electron 运行时
 │  ├─ make-icon.py                        从 build/logo.png 生成 512 PNG + 多尺寸 ICO
 │  └─ setup-runtime.ps1                   打开设置 → 运行环境向导（也随安装包分发）
@@ -21,7 +21,10 @@ apps/desktop/
 │     ├─ components/{Header,SettingsModal,SetupWizard,AiChatReview,GlossaryUnify,...}.jsx
 │     ├─ components/SubtitleStylePanel.jsx   整套译文字体/颜色/预设与位置面板
 │     ├─ components/SubtitlePreviewOverlay.jsx  预览字幕样式、拖动、九宫格吸附
+│     ├─ components/EditorResizeHandle.jsx   可拖动/可键盘操作的编辑器分栏分隔条
+│     ├─ editorLayout.js                  三栏尺寸、最小边界、夹紧与全局持久化（纯函数，可单测）
 │     ├─ subtitleTiming.js                时间轴留白/重叠/吸附/键盘微调规则（纯函数，可单测）
+│     ├─ timelineLayout.js                字幕条紧凑高度、最多两组轨道分配与时间轴内容高度（纯函数，可单测）
 │     ├─ locales/{zh,en,th}.json          界面三语
 │     ├─ assets/logo.png                  头部 logo（来自 build/icon.png）
 │     └─ styles.css
@@ -37,17 +40,21 @@ PowerShell（在 `apps\desktop` 下）：
 
 ```powershell
 npm install
-npm run dev        # Vite + Electron；热更新
+npm run dev        # Vite 热更新；主进程/preload/核心源码变化自动重启 Electron
 npm run build      # 只构建 dist/
 npm start          # 用已有 dist 启动 Electron（生产模式）
 ```
 
 若临时目录受限导致 esbuild 报 `Access is denied`，先把 `$env:TEMP`、`$env:TMP` 指到可写目录再构建。
 
+- 开发时 `dev-electron.mjs` 监听 `apps/desktop/src`（main/preload/runtime-layout）与 `packages/translator-core/src`，变化 300 ms 防抖后自动重启 Electron；如果先手动改了主进程代码，旧 Electron 进程不会装载新版本，需要重启 `npm run dev`。
+- `src/renderer/locales/*.json` 由 Vite 插件触发整页重载，确保 i18next 拿到新语言资源而不是继续显示旧 key。
+- 编辑器布局偏好的键是 `voxsub.editor-layout.v1`：值形如 `{ leftRatio: 0.58, timelineHeight: 208 }`，读取会做容错和边界夹紧，不进入任务草稿或导出数据。时间轴高度范围 192–300 px；每条字幕色块高 28 px，双轨成对、最多两组（仅真实重叠才使用第二组，共 4 行）。
+
 ## 打包
 
 ```powershell
-npm run dist:nsis  # 输出 release\VoxSub-0.2.0-x64.exe
+npm run dist:nsis  # 输出 release\VoxSub-0.3.0-x64.exe
 npm run dist:dir   # 仅生成 release\win-unpacked
 ```
 
