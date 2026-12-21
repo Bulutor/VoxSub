@@ -8,7 +8,10 @@ contextBridge.exposeInMainWorld('voxsub', {
   cancelJob: (id) => ipcRenderer.invoke('job:cancel', id),
   removeJob: (id) => ipcRenderer.invoke('job:remove', id),
   getTranslation: (id) => ipcRenderer.invoke('job:translation:get', id),
-  saveTranslation: (id, cues) => ipcRenderer.invoke('job:translation:save', { id, cues }),
+  saveTranslation: (id, draft) => ipcRenderer.invoke('job:translation:save', {
+    id,
+    ...(Array.isArray(draft) ? { cues: draft } : (draft || {})),
+  }),
   exportJob: (id, opts) => ipcRenderer.invoke('job:export', { id, ...(opts || {}) }),
   prepareReview: (id) => ipcRenderer.invoke('job:review:prepare', { id }),
   pickReviewFile: (id) => ipcRenderer.invoke('job:review:pick', { id }),

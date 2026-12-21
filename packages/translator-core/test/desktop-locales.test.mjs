@@ -48,9 +48,25 @@ test('the review-mode and AI chat review namespaces have matching keys in all th
       review: leafPaths(json.review),
       aiReview: leafPaths(json.aiReview),
       glossary: leafPaths(json.glossary),
+      subtitleStyle: leafPaths(json.subtitleStyle),
     };
   });
   for (const shape of shapes.slice(1)) assert.deepEqual(shape, shapes[0]);
+});
+
+test('new timeline and subtitle-style labels exist in every locale', () => {
+  const requiredEditor = [
+    'gapBefore', 'gapAfter', 'timelineKeyHint', 'timeOverlap', 'timeTooShort', 'sourceContext',
+  ];
+  for (const locale of LOCALES) {
+    const json = JSON.parse(readLocale(locale));
+    for (const key of requiredEditor) {
+      assert.equal(typeof json.editor[key], 'string', `${locale}: editor.${key}`);
+      assert.ok(json.editor[key].trim().length > 0, `${locale}: editor.${key} is empty`);
+    }
+    assert.equal(Object.keys(json.subtitleStyle.presets).length, 9);
+    assert.equal(Object.keys(json.subtitleStyle.positionPoints).length, 9);
+  }
 });
 
 test('recommended dropdown options carry the localized recommendation marker', () => {

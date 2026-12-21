@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { probe, muxSubtitle, burnSubtitle, hasAudio, textSubtitleStreams, listEncoders, chooseVideoEncoder, videoEncoderArgs, runFfmpeg } from '../src/ffmpeg.mjs';
+import { buildAss } from '../src/subtitle-style.mjs';
 
 const fixture = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 
@@ -48,6 +49,39 @@ test('lists encoders and chooses a CPU fallback', async () => {
   assert.equal(await chooseVideoEncoder('cpu'), 'libx264');
   assert.ok(videoEncoderArgs('libx264', 22).includes('-crf'));
   assert.ok(videoEncoderArgs('h264_nvenc', 22).includes('-cq'));
+});
+
+test('burns the styled ASS position and typography without force_style overrides', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voxsub-styled-burn-'));
+  const subtitle = path.join(dir, 'styled.ass');
+  const out = path.join(dir, 'styled.mp4');
+  fs.writeFileSync(subtitle, buildAss([
+    { id: 'c1', startMs: 300, endMs: 2500, targetText: '样式测试：{花括号} 与反斜杠 \\\n第二行 VoxSub' },
+  ], {
+    fontFamily: 'Microsoft YaHei',
+    fontSize: 26,
+    bold: true,
+    italic: false,
+    underline: true,
+    color: '#5EEAD4',
+    letterSpacing: 1.5,
+    outlineWidth: 1.5,
+    shadow: 1,
+    positionX: 30,
+    positionY: 30,
+  }), 'utf8');
+  await burnSubtitle({
+    video: fixture('asr-en.mp4'),
+    subtitle,
+    out,
+    lang: 'zh',
+    quality: 28,
+    encoder: 'libx264',
+  });
+  const result = await probe(out);
+  assert.ok(result.duration > 5);
+  assert.ok(fs.statSync(out).size > 1000);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('aborting runFfmpeg rejects and stops the child process', async () => {

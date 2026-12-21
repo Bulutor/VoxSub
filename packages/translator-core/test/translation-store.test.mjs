@@ -130,3 +130,53 @@ test('persists the review decision and candidate for audit', () => {
   assert.equal(machine.cues[0].review.outcome, 'accepted');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('draft style round-trips, survives cue-only saves and legacy drafts get defaults', () => {
+  const dir = tempJob();
+  createTranslationDraft(dir, {
+    jobId: 'job-style',
+    targetLang: 'zh',
+    options: { stylePreset: 'landscape' },
+    cues,
+  });
+  let doc = readTranslationDraft(dir);
+  assert.equal(doc.schemaVersion, 2);
+  assert.equal(doc.style.fontFamily, 'Microsoft YaHei');
+  assert.equal(doc.style.positionX, 50);
+
+  const changed = {
+    ...doc.style,
+    fontFamily: 'DengXian',
+    fontSize: 28,
+    bold: true,
+    color: '#fde68a',
+    letterSpacing: 1.5,
+    positionX: 23.5,
+    positionY: 42.5,
+  };
+  saveTranslationDraft(dir, doc.cues, changed);
+  doc = readTranslationDraft(dir);
+  assert.equal(doc.style.fontFamily, 'DengXian');
+  assert.equal(doc.style.fontSize, 28);
+  assert.equal(doc.style.bold, true);
+  assert.equal(doc.style.color, '#FDE68A');
+  assert.equal(doc.style.letterSpacing, 1.5);
+  assert.equal(doc.style.positionX, 23.5);
+  assert.equal(doc.style.positionY, 42.5);
+
+  saveTranslationDraft(dir, doc.cues);
+  assert.deepEqual(readTranslationDraft(dir).style, doc.style);
+
+  // Existing tasks created before schema v2 have no style field at all.
+  const file = path.join(dir, 'work', 'translation.json');
+  const legacy = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete legacy.style;
+  legacy.schemaVersion = 1;
+  fs.writeFileSync(file, JSON.stringify(legacy), 'utf8');
+  const migrated = readTranslationDraft(dir);
+  assert.equal(migrated.schemaVersion, 2);
+  assert.equal(migrated.style.fontFamily, 'Microsoft YaHei');
+  assert.equal(migrated.style.fontSize, 20);
+  assert.equal(migrated.style.positionX, 50);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -293,9 +293,14 @@ export async function burnSubtitle({
   const shadow = style?.shadow ?? 0;
   const marginV = style?.marginV ?? 24;
   const forceStyle = `FontName=${font},FontSize=${fontSize},Outline=${outline},Shadow=${shadow},MarginV=${marginV}`;
+  // Styled hard subtitles already carry their complete ASS style and per-cue
+  // position. SRT callers keep using the lightweight force_style path.
+  const subtitleFilter = path.extname(subtitle).toLowerCase() === '.ass'
+    ? `subtitles=${subName}`
+    : `subtitles=${subName}:force_style='${forceStyle}'`;
   const args = [
     '-i', path.resolve(video),
-    '-vf', `subtitles=${subName}:force_style='${forceStyle}'`,
+    '-vf', subtitleFilter,
     ...videoEncoderArgs(encoder, quality),
     ...audioArgs,
     '-movflags', '+faststart',

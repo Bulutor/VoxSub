@@ -1,0 +1,228 @@
+/**
+ * Shared translated-subtitle style model.
+ *
+ * The renderer uses the same normalized values for its live preview, while
+ * exportJob turns them into an ASS style for hard-subtitle burning.
+ * Positions are percentages of the video frame and refer to the text block's
+ * center, so they do not depend on the source video's pixel resolution.
+ */
+
+import { styleForPreset } from './styles.mjs';
+
+export const ASS_PLAY_RES_X = 384;
+export const ASS_PLAY_RES_Y = 288;
+
+export const SUBTITLE_FONT_OPTIONS = Object.freeze([
+  'Microsoft YaHei',
+  'Microsoft YaHei UI',
+  'DengXian',
+  'SimHei',
+  'KaiTi',
+  'FangSong',
+  'SimSun',
+  'Noto Sans SC',
+  'Noto Sans Thai',
+  'Leelawadee UI',
+  'Tahoma',
+  'Segoe UI',
+  'Arial',
+  'Arial Unicode MS',
+  'Yu Gothic UI',
+  'Meiryo',
+  'Malgun Gothic',
+  'Noto Sans JP',
+  'Noto Sans KR',
+  'Noto Sans',
+]);
+
+/**
+ * Presets only replace typography fields. The chosen font family and the
+ * subtitle position survive switching presets.
+ */
+export const SUBTITLE_STYLE_PRESETS = Object.freeze([
+  { id: 'classic', color: '#FFFFFF', bold: false, italic: false, underline: false, fontSize: 20, letterSpacing: 0, outlineWidth: 1, shadow: 0 },
+  { id: 'warm', color: '#FDE68A', bold: true, italic: false, underline: false, fontSize: 21, letterSpacing: 0.3, outlineWidth: 1.2, shadow: 0.5 },
+  { id: 'soft', color: '#E2E8F0', bold: false, italic: false, underline: false, fontSize: 19, letterSpacing: 0.4, outlineWidth: 0.8, shadow: 0 },
+  { id: 'mint', color: '#5EEAD4', bold: true, italic: false, underline: false, fontSize: 20, letterSpacing: 0.5, outlineWidth: 1.2, shadow: 0 },
+  { id: 'sakura', color: '#F9A8D4', bold: true, italic: false, underline: false, fontSize: 20, letterSpacing: 0.6, outlineWidth: 1.2, shadow: 0 },
+  { id: 'sky', color: '#7DD3FC', bold: true, italic: false, underline: false, fontSize: 20, letterSpacing: 0.3, outlineWidth: 1.2, shadow: 0 },
+  { id: 'sunset', color: '#FDBA74', bold: true, italic: false, underline: false, fontSize: 21, letterSpacing: 0.2, outlineWidth: 1.2, shadow: 0.8 },
+  { id: 'lime', color: '#BEF264', bold: true, italic: false, underline: false, fontSize: 20, letterSpacing: 0.4, outlineWidth: 1.2, shadow: 0 },
+]);
+
+function clampNumber(value, min, max, fallback) {
+  const numeric = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && value.trim() !== ''
+      ? Number(value)
+      : Number.NaN;
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.min(max, Math.max(min, numeric));
+}
+
+function round1(value) {
+  return Math.round(value * 10) / 10;
+}
+
+function cleanFontFamily(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f,]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+export function normalizeSubtitleColor(value, fallback = '#FFFFFF') {
+  const raw = String(value ?? '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(raw) ? raw.toUpperCase() : fallback;
+}
+
+/** Fill every field from the task's language/preset defaults, then clamp user input. */
+export function normalizeSubtitleStyle(input, { lang = 'zh', preset = 'landscape' } = {}) {
+  const base = styleForPreset(preset, lang);
+  const source = input && typeof input === 'object' ? input : {};
+  const marginV = clampNumber(base.marginV, 0, ASS_PLAY_RES_Y, 24);
+  return {
+    fontFamily: cleanFontFamily(source.fontFamily) || cleanFontFamily(base.fontName) || 'Arial',
+    fontSize: round1(clampNumber(source.fontSize, 8, 120, base.fontSize ?? 20)),
+    bold: source.bold === true,
+    italic: source.italic === true,
+    underline: source.underline === true,
+    color: normalizeSubtitleColor(source.color, '#FFFFFF'),
+    letterSpacing: round1(clampNumber(source.letterSpacing, -5, 20, 0)),
+    outlineWidth: round1(clampNumber(source.outlineWidth, 0, 10, base.outline ?? 1)),
+    shadow: round1(clampNumber(source.shadow, 0, 6, base.shadow ?? 0)),
+    positionX: round1(clampNumber(source.positionX, 0, 100, 50)),
+    positionY: round1(clampNumber(
+      source.positionY,
+      0,
+      100,
+      ((ASS_PLAY_RES_Y - marginV) / ASS_PLAY_RES_Y) * 100,
+    )),
+  };
+}
+
+export function defaultSubtitleStyle(lang = 'zh', preset = 'landscape') {
+  return normalizeSubtitleStyle(null, { lang, preset });
+}
+
+export function applySubtitleStylePreset(style, presetId, options = {}) {
+  const preset = SUBTITLE_STYLE_PRESETS.find((item) => item.id === presetId);
+  const current = normalizeSubtitleStyle(style, options);
+  if (!preset) return current;
+  const { id: _id, ...typography } = preset;
+  return normalizeSubtitleStyle({ ...current, ...typography }, options);
+}
+
+export function isSubtitleStylePresetActive(style, presetId, options = {}) {
+  const preset = SUBTITLE_STYLE_PRESETS.find((item) => item.id === presetId);
+  if (!preset) return false;
+  const current = normalizeSubtitleStyle(style, options);
+  return Object.entries(preset).every(([key, value]) => (
+    key === 'id' || current[key] === value
+  ));
+}
+
+/** Convert #RRGGBB to ASS &HAABBGGRR (alpha 00 is opaque). */
+export function assColor(hex, alpha = 0) {
+  const color = normalizeSubtitleColor(hex);
+  const red = color.slice(1, 3);
+  const green = color.slice(3, 5);
+  const blue = color.slice(5, 7);
+  const alphaByte = Math.max(0, Math.min(255, Math.round(Number(alpha) || 0)))
+    .toString(16)
+    .padStart(2, '0')
+    .toUpperCase();
+  return `&H${alphaByte}${blue}${green}${red}`.toUpperCase();
+}
+
+export function formatAssTime(ms) {
+  const totalCentiseconds = Math.max(0, Math.round(Number(ms) / 10) || 0);
+  const hours = Math.floor(totalCentiseconds / 360000);
+  const minutes = Math.floor((totalCentiseconds % 360000) / 6000);
+  const seconds = Math.floor((totalCentiseconds % 6000) / 100);
+  const centiseconds = totalCentiseconds % 100;
+  return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(centiseconds).padStart(2, '0')}`;
+}
+
+/** Escape literal braces and ASS control sequences, then emit hard line breaks. */
+export function escapeAssText(value) {
+  return String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\{/g, '\\{')
+    .replace(/\}/g, '\\}')
+    // A lone backslash is literal in ASS. Only its \N, \n and \h sequences
+    // are control codes, so break those with an invisible separator.
+    .replace(/\\(?=[Nnh])/g, '\\\u200B')
+    .replace(/\n/g, '\\N');
+}
+
+/**
+ * Build a self-contained ASS file for the translated hard subtitles.
+ * Every cue uses an explicit position so dragging in the preview maps to the
+ * exported frame rather than to one of only nine alignment presets.
+ */
+export function buildAss(cues, inputStyle, options = {}) {
+  const style = normalizeSubtitleStyle(inputStyle, options);
+  const playResX = ASS_PLAY_RES_X;
+  const playResY = ASS_PLAY_RES_Y;
+  const x = (style.positionX / 100) * playResX;
+  const y = (style.positionY / 100) * playResY;
+  const primary = assColor(style.color);
+  const outlineColor = assColor('#000000');
+  const backColor = assColor('#000000', 64);
+  const styleLine = [
+    'Style: Default',
+    style.fontFamily,
+    style.fontSize,
+    primary,
+    primary,
+    outlineColor,
+    backColor,
+    style.bold ? -1 : 0,
+    style.italic ? -1 : 0,
+    style.underline ? -1 : 0,
+    0,
+    100,
+    100,
+    style.letterSpacing,
+    0,
+    1,
+    style.outlineWidth,
+    style.shadow,
+    5,
+    0,
+    0,
+    0,
+    1,
+  ].join(',');
+  const sorted = [...(cues ?? [])].sort((a, b) => (
+    a.startMs - b.startMs || a.endMs - b.endMs || String(a.id ?? '').localeCompare(String(b.id ?? ''))
+  ));
+  const events = [];
+  for (const cue of sorted) {
+    const text = escapeAssText(String(cue.targetText ?? '').trim());
+    if (!text) continue;
+    events.push(
+      `Dialogue: 0,${formatAssTime(cue.startMs)},${formatAssTime(cue.endMs)},Default,,0,0,0,,{\\an5\\pos(${x.toFixed(2)},${y.toFixed(2)})}${text}`,
+    );
+  }
+  return [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    `PlayResX: ${playResX}`,
+    `PlayResY: ${playResY}`,
+    'WrapStyle: 0',
+    'ScaledBorderAndShadow: yes',
+    'YCbCr Matrix: TV.601',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    styleLine,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    ...events,
+    '',
+  ].join('\n');
+}

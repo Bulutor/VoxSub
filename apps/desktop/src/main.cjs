@@ -1761,6 +1761,7 @@ ipcMain.handle('job:translation:get', async (_event, id) => {
     burnMode: prepared.options?.burnMode ?? 'hard',
     bilingual: Boolean(prepared.options?.bilingual),
     stylePreset: prepared.options?.stylePreset ?? 'landscape',
+    style: doc.style,
     cues: doc.cues,
     summary: doc.summary ?? summarizeTranslation(doc.cues),
     machineSummary: doc.machineSummary ?? null,
@@ -1777,7 +1778,8 @@ ipcMain.handle('job:translation:save', async (_event, payload) => {
   const job = q.get(id);
   if (!job) throw new Error('job not found');
   const { saveTranslationDraft } = await loadQueueCore();
-  const doc = saveTranslationDraft(jobDirOf(job), payload.cues);
+  const hasStyle = Object.prototype.hasOwnProperty.call(payload, 'style');
+  const doc = saveTranslationDraft(jobDirOf(job), payload.cues, hasStyle ? payload.style : undefined);
   q.updateSummary(id, {
     total: doc.summary.total,
     empty: doc.summary.empty,
@@ -1937,7 +1939,8 @@ ipcMain.handle('job:export', async (_event, payload) => {
   if (!job) throw new Error('job not found');
   if (Array.isArray(payload?.cues)) {
     const { saveTranslationDraft } = await loadQueueCore();
-    saveTranslationDraft(jobDirOf(job), payload.cues);
+    const hasStyle = Object.prototype.hasOwnProperty.call(payload, 'style');
+    saveTranslationDraft(jobDirOf(job), payload.cues, hasStyle ? payload.style : undefined);
   }
   await q.startExport(id, { allowEmpty: Boolean(payload?.allowEmpty) });
   return { ok: true };

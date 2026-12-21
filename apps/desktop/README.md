@@ -19,6 +19,9 @@ apps/desktop/
 │  └─ renderer/
 │     ├─ App.jsx                          主界面状态与弹窗装配
 │     ├─ components/{Header,SettingsModal,SetupWizard,AiChatReview,GlossaryUnify,...}.jsx
+│     ├─ components/SubtitleStylePanel.jsx   整套译文字体/颜色/预设与位置面板
+│     ├─ components/SubtitlePreviewOverlay.jsx  预览字幕样式、拖动、九宫格吸附
+│     ├─ subtitleTiming.js                时间轴留白/重叠/吸附/键盘微调规则（纯函数，可单测）
 │     ├─ locales/{zh,en,th}.json          界面三语
 │     ├─ assets/logo.png                  头部 logo（来自 build/icon.png）
 │     └─ styles.css
@@ -26,7 +29,7 @@ apps/desktop/
 └─ package.json                           electron-builder 配置
 ```
 
-核心翻译/复核/AI chat 校验逻辑在 `packages/translator-core/src/`；测试在 `packages/translator-core/test/`。
+核心翻译/复核/AI chat 校验逻辑在 `packages/translator-core/src/`；测试在 `packages/translator-core/test/`。`src/subtitle-style.mjs` 是桌面预览与硬字幕导出共用的样式模型和 ASS 生成器。
 
 ## 开发运行
 
@@ -44,7 +47,7 @@ npm start          # 用已有 dist 启动 Electron（生产模式）
 ## 打包
 
 ```powershell
-npm run dist:nsis  # 输出 release\VoxSub-0.1.0-x64.exe
+npm run dist:nsis  # 输出 release\VoxSub-0.2.0-x64.exe
 npm run dist:dir   # 仅生成 release\win-unpacked
 ```
 

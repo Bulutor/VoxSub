@@ -1,0 +1,210 @@
+/**
+ * Subtitle timing rules shared by the timecode inputs, timeline drags and
+ * keyboard nudges. Intervals are half-open: a cue may start exactly when the
+ * previous cue ends, and shrinking one boundary never moves a neighbour.
+ */
+
+export const MIN_CUE_MS = 100;
+export const NUDGE_STEP_MS = 100;
+
+function finiteNumber(value, fallback) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : fallback;
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function findByOther(cues, id) {
+  return cues.filter((cue) => cue.id !== id);
+}
+
+/** Validate a proposed start/end pair against the minimum duration and every other cue. */
+export function validateCueTiming(cues, id, startMs, endMs) {
+  const list = Array.isArray(cues) ? cues : [];
+  const cue = list.find((item) => item.id === id);
+  if (!cue) return { ok: false, reason: 'invalid' };
+  const start = finiteNumber(startMs, Number.NaN);
+  const end = finiteNumber(endMs, Number.NaN);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0) {
+    return { ok: false, reason: 'invalid' };
+  }
+  if (end - start < MIN_CUE_MS) return { ok: false, reason: 'tooShort' };
+  for (const other of findByOther(list, id)) {
+    const otherStart = finiteNumber(other.startMs, 0);
+    const otherEnd = finiteNumber(other.endMs, 0);
+    if (otherEnd > start && otherStart < end) {
+      return { ok: false, reason: 'overlap', conflictId: other.id };
+    }
+  }
+  return { ok: true };
+}
+
+function allowedMoveRanges(cues, id, duration, maxEnd) {
+  const sorted = findByOther(cues, id)
+    .map((cue) => ({
+      startMs: Math.max(0, finiteNumber(cue.startMs, 0)),
+      endMs: Math.max(0, finiteNumber(cue.endMs, 0)),
+    }))
+    .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  const upper = Number.isFinite(maxEnd) ? maxEnd : Number.MAX_SAFE_INTEGER;
+  const ranges = [];
+  let cursor = 0;
+  for (const other of sorted) {
+    if (other.startMs - cursor >= duration) ranges.push([cursor, other.startMs - duration]);
+    cursor = Math.max(cursor, other.endMs);
+    if (cursor > upper) break;
+  }
+  if (upper - cursor >= duration) ranges.push([cursor, upper - duration]);
+  return ranges;
+}
+
+function nearestInRanges(value, ranges) {
+  let best = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const [min, max] of ranges) {
+    const candidate = clamp(value, min, max);
+    const distance = Math.abs(candidate - value);
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/**
+ * Clamp a timeline drag. `start`/`end` trim one boundary and hold the other;
+ * `move` keeps the cue duration and chooses the nearest gap where it fits.
+ * Existing overlapping drafts stay untouched until a valid trim/move exists.
+ */
+export function clampDragTiming(cues, id, desired, { mode = 'move', durationMs = 0 } = {}) {
+  const list = Array.isArray(cues) ? cues : [];
+  const cue = list.find((item) => item.id === id);
+  if (!cue) return { startMs: finiteNumber(desired?.startMs, 0), endMs: finiteNumber(desired?.endMs, 0) };
+  const others = findByOther(list, id);
+  const limit = Number(durationMs) > 0 ? Math.round(Number(durationMs)) : Number.POSITIVE_INFINITY;
+
+  if (mode === 'start') {
+    const end = finiteNumber(desired?.endMs, cue.endMs);
+    let minStart = 0;
+    for (const other of others) {
+      if (finiteNumber(other.startMs, 0) < end) minStart = Math.max(minStart, finiteNumber(other.endMs, 0));
+    }
+    const maxStart = end - MIN_CUE_MS;
+    if (maxStart < minStart) return { startMs: cue.startMs, endMs: end };
+    const start = clamp(Math.round(finiteNumber(desired?.startMs, cue.startMs)), minStart, maxStart);
+    return { startMs: start, endMs: end };
+  }
+
+  if (mode === 'end') {
+    const start = finiteNumber(desired?.startMs, cue.startMs);
+    let maxEnd = limit;
+    for (const other of others) {
+      if (finiteNumber(other.endMs, 0) > start) maxEnd = Math.min(maxEnd, finiteNumber(other.startMs, 0));
+    }
+    const minEnd = start + MIN_CUE_MS;
+    if (maxEnd < minEnd) return { startMs: start, endMs: cue.endMs };
+    const end = clamp(Math.round(finiteNumber(desired?.endMs, cue.endMs)), minEnd, maxEnd);
+    return { startMs: start, endMs: end };
+  }
+
+  const duration = Math.max(MIN_CUE_MS, Math.round(finiteNumber(cue.endMs, 0) - finiteNumber(cue.startMs, 0)));
+  const maxEnd = Number.isFinite(limit) ? Math.max(limit, cue.endMs) : Number.POSITIVE_INFINITY;
+  const ranges = allowedMoveRanges(list, id, duration, maxEnd);
+  if (!ranges.length) return { startMs: cue.startMs, endMs: cue.endMs };
+  const start = nearestInRanges(finiteNumber(desired?.startMs, cue.startMs), ranges);
+  return { startMs: Math.round(start), endMs: Math.round(start + duration) };
+}
+
+/** Nearest snap target within the tolerance; returns `target: null` on a miss. */
+export function snapTimingValue(value, targets = [], toleranceMs = 0) {
+  let target = null;
+  let distance = Number.POSITIVE_INFINITY;
+  for (const candidate of targets) {
+    const numeric = Number(candidate);
+    if (!Number.isFinite(numeric)) continue;
+    const currentDistance = Math.abs(numeric - value);
+    if (currentDistance <= toleranceMs && currentDistance < distance) {
+      target = numeric;
+      distance = currentDistance;
+    }
+  }
+  return { value: target === null ? value : target, target };
+}
+
+/** Clamp a drag, then magnetically align its moving edge(s) to playhead/tick targets. */
+export function snapDragTiming(cues, id, desired, {
+  mode = 'move',
+  durationMs = 0,
+  targets = [],
+  toleranceMs = 0,
+} = {}) {
+  const bounded = clampDragTiming(cues, id, desired, { mode, durationMs });
+  if (!(toleranceMs > 0) || !targets.length) return { ...bounded, snapMs: null };
+
+  if (mode === 'start' || mode === 'end') {
+    const edge = mode === 'start' ? bounded.startMs : bounded.endMs;
+    const hit = snapTimingValue(edge, targets, toleranceMs);
+    if (hit.target === null) return { ...bounded, snapMs: null };
+    const candidate = mode === 'start'
+      ? { ...bounded, startMs: hit.value }
+      : { ...bounded, endMs: hit.value };
+    const rechecked = clampDragTiming(cues, id, candidate, { mode, durationMs });
+    const actual = mode === 'start' ? rechecked.startMs : rechecked.endMs;
+    return actual === hit.value ? { ...rechecked, snapMs: hit.value } : { ...bounded, snapMs: null };
+  }
+
+  const duration = bounded.endMs - bounded.startMs;
+  const startHit = snapTimingValue(bounded.startMs, targets, toleranceMs);
+  const endHit = snapTimingValue(bounded.endMs, targets, toleranceMs);
+  let delta = null;
+  let snapMs = null;
+  const startDistance = startHit.target === null ? Infinity : Math.abs(startHit.value - bounded.startMs);
+  const endDistance = endHit.target === null ? Infinity : Math.abs(endHit.value - bounded.endMs);
+  if (startDistance <= endDistance && startHit.target !== null) {
+    delta = startHit.value - bounded.startMs;
+    snapMs = startHit.value;
+  } else if (endHit.target !== null) {
+    delta = endHit.value - bounded.endMs;
+    snapMs = endHit.value;
+  }
+  if (delta === null) return { ...bounded, snapMs: null };
+  const candidate = { startMs: bounded.startMs + delta, endMs: bounded.startMs + delta + duration };
+  const rechecked = clampDragTiming(cues, id, candidate, { mode: 'move', durationMs });
+  const landed = rechecked.startMs === snapMs || rechecked.endMs === snapMs;
+  return landed ? { ...rechecked, snapMs } : { ...bounded, snapMs: null };
+}
+
+/** Keyboard nudge: `move` shifts both boundaries, `start`/`end` trim one. */
+export function nudgeCueTiming(cues, id, mode, deltaMs, durationMs = 0) {
+  const list = Array.isArray(cues) ? cues : [];
+  const cue = list.find((item) => item.id === id);
+  if (!cue) return { startMs: 0, endMs: 0, changed: false };
+  const delta = Math.round(Number(deltaMs) || 0);
+  const desired = mode === 'move'
+    ? { startMs: cue.startMs + delta, endMs: cue.endMs + delta }
+    : mode === 'start'
+      ? { startMs: cue.startMs + delta, endMs: cue.endMs }
+      : { startMs: cue.startMs, endMs: cue.endMs + delta };
+  const next = clampDragTiming(list, id, desired, { mode, durationMs });
+  return {
+    ...next,
+    changed: next.startMs !== cue.startMs || next.endMs !== cue.endMs,
+  };
+}
+
+/** Visible breathing room before/after a cue in the chronological order. */
+export function timingGaps(cues, id) {
+  const sorted = [...(cues ?? [])].sort((a, b) => (
+    a.startMs - b.startMs || a.endMs - b.endMs || String(a.id).localeCompare(String(b.id))
+  ));
+  const index = sorted.findIndex((cue) => cue.id === id);
+  if (index < 0) return { beforeMs: null, afterMs: null };
+  const cue = sorted[index];
+  return {
+    beforeMs: index > 0 ? Math.max(0, cue.startMs - sorted[index - 1].endMs) : null,
+    afterMs: index < sorted.length - 1 ? Math.max(0, sorted[index + 1].startMs - cue.endMs) : null,
+  };
+}

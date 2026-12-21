@@ -10,7 +10,14 @@ import { useTranslation } from 'react-i18next';
 import EditorTimeline from './EditorTimeline';
 import AiChatReview from './AiChatReview';
 import GlossaryUnify from './GlossaryUnify';
+import SubtitlePreviewOverlay from './SubtitlePreviewOverlay';
+import SubtitleStylePanel from './SubtitleStylePanel';
 import { formatClock, parseClock } from '../time';
+import { validateCueTiming } from '../subtitleTiming';
+import {
+  applySubtitleStylePreset,
+  defaultSubtitleStyle,
+} from '../../../../../packages/translator-core/src/subtitle-style.mjs';
 
 function basename(filePath) {
   return String(filePath ?? '').split(/[\\/]/).pop() || '';
@@ -57,7 +64,10 @@ function TimeInput({ valueMs, onCommit }) {
       return;
     }
     setText(formatClock(ms));
-    if (ms !== valueMs) onCommit(ms);
+    if (ms !== valueMs) {
+      const accepted = onCommit(ms);
+      if (accepted === false) setText(formatClock(valueMs));
+    }
   };
   return (
     <input
@@ -67,6 +77,10 @@ function TimeInput({ valueMs, onCommit }) {
       onBlur={commit}
       onKeyDown={(event) => {
         if (event.key === 'Enter') event.currentTarget.blur();
+        if (event.key === 'Escape') {
+          setText(formatClock(valueMs));
+          event.currentTarget.blur();
+        }
       }}
     />
   );
@@ -79,6 +93,7 @@ const EditorRow = React.memo(function EditorRow({
   active,
   onSelect,
   onUpdate,
+  onUpdateTime,
   onSplit,
   onMerge,
   onInsert,
@@ -123,8 +138,8 @@ const EditorRow = React.memo(function EditorRow({
         {index + 1}
       </button>
       <div className="ed-times">
-        <TimeInput valueMs={cue.startMs} onCommit={(ms) => onUpdate(cue.id, { startMs: ms })} />
-        <TimeInput valueMs={cue.endMs} onCommit={(ms) => onUpdate(cue.id, { endMs: ms })} />
+        <TimeInput valueMs={cue.startMs} onCommit={(ms) => onUpdateTime(cue.id, { startMs: ms })} />
+        <TimeInput valueMs={cue.endMs} onCommit={(ms) => onUpdateTime(cue.id, { endMs: ms })} />
       </div>
       <AutoTextarea
         className="ed-src"
@@ -193,6 +208,9 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const { t } = useTranslation();
   const [doc, setDoc] = useState(null);
   const [cues, setCues] = useState([]);
+  const [style, setStyle] = useState(null);
+  const [inspectorTab, setInspectorTab] = useState('style');
+  const [stage, setStage] = useState({ left: 0, top: 0, width: 0, height: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [videoError, setVideoError] = useState(false);
@@ -205,6 +223,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const [follow, setFollow] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
   const [durationMs, setDurationMs] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [confirm, setConfirm] = useState(null);
@@ -213,8 +232,11 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const videoRef = useRef(null);
+  const videoWrapRef = useRef(null);
+  const videoPlayerRef = useRef(null);
   const listRef = useRef(null);
   const cuesRef = useRef([]);
+  const styleRef = useRef(null);
   const versionRef = useRef(0);
   const saveChainRef = useRef(Promise.resolve(true));
   const initialSeekRef = useRef(true);
@@ -230,11 +252,18 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     setReviewOpen(false);
     setGlossaryOpen(false);
     setNotice('');
+    setStyle(null);
+    styleRef.current = null;
+    setInspectorTab('style');
+    setStage({ left: 0, top: 0, width: 0, height: 0 });
     window.voxsub.getTranslation(jobId)
       .then((data) => {
         if (cancelled) return;
+        const nextStyle = data.style || defaultSubtitleStyle(data.targetLang, data.stylePreset);
+        styleRef.current = nextStyle;
         setDoc(data);
         setCues(data.cues ?? []);
+        setStyle(nextStyle);
         setReview(data.review ?? { exists: false });
         setDurationMs(data.durationMs || 0);
         setSelectedId(data.cues?.[0]?.id ?? null);
@@ -269,13 +298,39 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     bump();
   }, [bump]);
 
+  const updateCueTiming = useCallback((id, patch) => {
+    const prev = cuesRef.current;
+    const cue = prev.find((item) => item.id === id);
+    if (!cue) return false;
+    const startMs = patch.startMs ?? cue.startMs;
+    const endMs = patch.endMs ?? cue.endMs;
+    const check = validateCueTiming(prev, id, startMs, endMs);
+    if (!check.ok) {
+      if (check.reason === 'overlap') {
+        const conflictIndex = prev.findIndex((item) => item.id === check.conflictId);
+        setError(t('editor.timeOverlap', { index: conflictIndex + 1 }));
+      } else {
+        setError(t('editor.timeTooShort'));
+      }
+      return false;
+    }
+    setError('');
+    const next = prev.map((item) => (
+      item.id === id ? { ...item, startMs, endMs, edited: true } : item
+    ));
+    cuesRef.current = next;
+    setCues(next);
+    bump();
+    return true;
+  }, [bump, t]);
+
   const saveNow = useCallback(() => {
     setSaving('saving');
     const run = async () => {
       try {
         while (true) {
           const version = versionRef.current;
-          const snapshot = cuesRef.current;
+          const snapshot = { cues: cuesRef.current, style: styleRef.current };
           await window.voxsub.saveTranslation(jobId, snapshot);
           if (version === versionRef.current) {
             setDirty(false);
@@ -299,11 +354,53 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     return pending;
   }, [jobId]);
 
+  const updateStyle = useCallback((patch) => {
+    const prev = styleRef.current;
+    if (!prev) return;
+    const next = { ...prev, ...patch };
+    styleRef.current = next;
+    setStyle(next);
+    bump();
+  }, [bump]);
+
+  const applyStylePreset = useCallback((presetId) => {
+    if (!styleRef.current) return;
+    const next = applySubtitleStylePreset(styleRef.current, presetId, {
+      lang: doc?.targetLang,
+      preset: doc?.stylePreset,
+    });
+    styleRef.current = next;
+    setStyle(next);
+    bump();
+  }, [bump, doc?.stylePreset, doc?.targetLang]);
+
+  const resetStyle = useCallback(() => {
+    if (!styleRef.current) return;
+    const defaults = defaultSubtitleStyle(doc?.targetLang, doc?.stylePreset);
+    const next = {
+      ...defaults,
+      positionX: styleRef.current.positionX,
+      positionY: styleRef.current.positionY,
+    };
+    styleRef.current = next;
+    setStyle(next);
+    bump();
+  }, [bump, doc?.stylePreset, doc?.targetLang]);
+
+  const resetPosition = useCallback(() => {
+    const defaults = defaultSubtitleStyle(doc?.targetLang, doc?.stylePreset);
+    updateStyle({ positionX: defaults.positionX, positionY: defaults.positionY });
+  }, [doc?.stylePreset, doc?.targetLang, updateStyle]);
+
+  const bottomCenter = useCallback(() => {
+    updateStyle({ positionX: 50, positionY: 88 });
+  }, [updateStyle]);
+
   useEffect(() => {
     if (!dirty) return undefined;
     const timer = setTimeout(() => { void saveNow(); }, 1200);
     return () => clearTimeout(timer);
-  }, [dirty, cues, saveNow]);
+  }, [dirty, cues, style, saveNow]);
 
   useEffect(() => {
     if (!registerFlush) return undefined;
@@ -319,6 +416,60 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     onClose();
   }, [dirty, saveNow, onClose]);
 
+  const measureVideoStage = useCallback(() => {
+    const wrap = videoWrapRef.current;
+    const video = videoRef.current;
+    if (!wrap || !video) return;
+    const wrapWidth = wrap.clientWidth;
+    const wrapHeight = wrap.clientHeight;
+    const videoWidth = Number(video.videoWidth);
+    const videoHeight = Number(video.videoHeight);
+    if (!(wrapWidth > 0 && wrapHeight > 0 && videoWidth > 0 && videoHeight > 0)) {
+      setStage((prev) => (
+        prev.width === 0 && prev.height === 0 ? prev : { left: 0, top: 0, width: 0, height: 0 }
+      ));
+      return;
+    }
+    const scale = Math.min(wrapWidth / videoWidth, wrapHeight / videoHeight);
+    const width = Math.round(videoWidth * scale);
+    const height = Math.round(videoHeight * scale);
+    const next = {
+      left: Math.round((wrapWidth - width) / 2),
+      top: Math.round((wrapHeight - height) / 2),
+      width,
+      height,
+    };
+    setStage((prev) => (
+      prev.left === next.left && prev.top === next.top
+      && prev.width === next.width && prev.height === next.height
+        ? prev
+        : next
+    ));
+  }, []);
+
+  useEffect(() => {
+    const wrap = videoWrapRef.current;
+    if (!wrap) return undefined;
+    measureVideoStage();
+    const video = videoRef.current;
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measureVideoStage) : null;
+    observer?.observe(wrap);
+    if (video) {
+      observer?.observe(video);
+      video.addEventListener('loadedmetadata', measureVideoStage);
+      video.addEventListener('resize', measureVideoStage);
+    }
+    window.addEventListener('resize', measureVideoStage);
+    const frame = requestAnimationFrame(measureVideoStage);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener('resize', measureVideoStage);
+      video?.removeEventListener('loadedmetadata', measureVideoStage);
+      video?.removeEventListener('resize', measureVideoStage);
+    };
+  }, [doc?.previewFile, loading, videoError, measureVideoStage]);
+
   const seek = useCallback((ms, { pause = false } = {}) => {
     const value = Math.max(0, Math.round(Number(ms) || 0));
     initialSeekRef.current = false;
@@ -327,6 +478,34 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     if (video) {
       if (pause) video.pause();
       try { video.currentTime = value / 1000; } catch { /* ignore */ }
+    }
+  }, []);
+
+  const togglePlayback = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      void video.play().catch(() => {});
+    } else {
+      video.pause();
+    }
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = !video.muted;
+    setMuted(video.muted);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const player = videoPlayerRef.current;
+    if (!player) return;
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await player.requestFullscreen();
+    } catch {
+      // Fullscreen may be blocked by the host window; playback still works.
     }
   }, []);
 
@@ -339,6 +518,14 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
       if (cue) seek(cue.startMs, { pause: true });
     }
   }, [seek]);
+
+  const handleInspectorTab = useCallback((nextTab) => {
+    setInspectorTab(nextTab);
+    if (nextTab === 'position') {
+      const cue = cuesRef.current.find((item) => item.id === selectedId);
+      if (cue) seek(cue.startMs, { pause: true });
+    }
+  }, [seek, selectedId]);
 
   const splitCue = useCallback((id, cursor) => {
     const snapshot = cuesRef.current.find((cue) => cue.id === id);
@@ -475,7 +662,11 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     try {
       const saved = await saveNow();
       if (!saved) return;
-      await window.voxsub.exportJob(jobId, { allowEmpty, cues: cuesRef.current });
+      await window.voxsub.exportJob(jobId, {
+        allowEmpty,
+        cues: cuesRef.current,
+        style: styleRef.current,
+      });
       onExported?.();
       onClose();
     } catch (err) {
@@ -662,6 +853,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                     active={activeCue?.id === cue.id}
                     onSelect={selectCue}
                     onUpdate={updateCue}
+                    onUpdateTime={updateCueTiming}
                     onSplit={splitCue}
                     onMerge={mergeCue}
                     onInsert={insertCue}
@@ -685,53 +877,108 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                 {t('editor.follow')}
               </label>
             </div>
-            <div className="ed-video-wrap">
-              {doc?.previewFile && (
-                <video
-                  ref={videoRef}
-                  className="ed-video"
-                  src={window.voxsub.mediaUrl(doc.previewFile)}
-                  controls
-                  preload="metadata"
-                  onTimeUpdate={(event) => setCurrentMs(Math.round(event.currentTarget.currentTime * 1000))}
-                  onPlay={(event) => {
-                    setPlaying(true);
-                    setCurrentMs(Math.round(event.currentTarget.currentTime * 1000));
-                  }}
-                  onPause={() => setPlaying(false)}
-                  onEnded={() => setPlaying(false)}
-                  onLoadedMetadata={(event) => {
-                    const video = event.currentTarget;
-                    const value = Number(video.duration);
-                    if (Number.isFinite(value) && value > 0) setDurationMs(Math.round(value * 1000));
-                    if (!video.videoWidth) setVideoError(true);
-                    if (initialSeekRef.current) {
-                      initialSeekRef.current = false;
-                      video.pause();
-                      try { video.currentTime = 0; } catch { /* ignore */ }
-                      setCurrentMs(0);
-                    }
-                  }}
-                  onError={() => setVideoError(true)}
+            <div className="ed-video-player" ref={videoPlayerRef}>
+              <div className="ed-video-wrap" ref={videoWrapRef}>
+                {doc?.previewFile && (
+                  <video
+                    ref={videoRef}
+                    className="ed-video"
+                    src={window.voxsub.mediaUrl(doc.previewFile)}
+                    preload="metadata"
+                    onTimeUpdate={(event) => setCurrentMs(Math.round(event.currentTarget.currentTime * 1000))}
+                    onPlay={(event) => {
+                      setPlaying(true);
+                      setCurrentMs(Math.round(event.currentTarget.currentTime * 1000));
+                    }}
+                    onPause={() => setPlaying(false)}
+                    onEnded={() => setPlaying(false)}
+                    onVolumeChange={(event) => setMuted(event.currentTarget.muted)}
+                    onLoadedMetadata={(event) => {
+                      const video = event.currentTarget;
+                      const value = Number(video.duration);
+                      if (Number.isFinite(value) && value > 0) setDurationMs(Math.round(value * 1000));
+                      if (!video.videoWidth) setVideoError(true);
+                      if (initialSeekRef.current) {
+                        initialSeekRef.current = false;
+                        video.pause();
+                        try { video.currentTime = 0; } catch { /* ignore */ }
+                        setCurrentMs(0);
+                      }
+                      requestAnimationFrame(measureVideoStage);
+                    }}
+                    onError={() => setVideoError(true)}
+                  />
+                )}
+                <SubtitlePreviewOverlay
+                  cue={activeCue}
+                  style={style}
+                  stage={stage}
+                  interactive={inspectorTab === 'position'}
+                  onPositionChange={updateStyle}
                 />
-              )}
-              {activeCue && (
-                <div className="ed-video-sub">
-                  <div className="ed-video-src">{activeCue.sourceText}</div>
-                  <div className="ed-video-dst">
-                    {String(activeCue.targetText ?? '').trim() || t('editor.empty')}
-                  </div>
-                </div>
-              )}
+              </div>
+              <div className="ed-video-controls">
+                <button
+                  type="button"
+                  className="ed-video-control"
+                  onClick={togglePlayback}
+                  title={playing ? t('editor.pauseVideo') : t('editor.playVideo')}
+                  aria-label={playing ? t('editor.pauseVideo') : t('editor.playVideo')}
+                >
+                  {playing ? '❚❚' : '▶'}
+                </button>
+                <span className="ed-video-time mono">{formatClock(currentMs)} / {formatClock(durationMs)}</span>
+                <input
+                  className="ed-video-progress"
+                  type="range"
+                  min={0}
+                  max={Math.max(1, durationMs)}
+                  step={100}
+                  value={Math.min(Math.max(0, currentMs), Math.max(1, durationMs))}
+                  onChange={(event) => seek(Number(event.target.value))}
+                  aria-label={t('editor.seekVideo')}
+                  style={{
+                    '--video-progress': `${durationMs > 0 ? (Math.min(currentMs, durationMs) / durationMs) * 100 : 0}%`,
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ed-video-control"
+                  onClick={toggleMute}
+                  title={muted ? t('editor.unmuteVideo') : t('editor.muteVideo')}
+                  aria-label={muted ? t('editor.unmuteVideo') : t('editor.muteVideo')}
+                >
+                  {muted ? '🔇' : '🔊'}
+                </button>
+                <button
+                  type="button"
+                  className="ed-video-control"
+                  onClick={() => void toggleFullscreen()}
+                  title={t('editor.fullscreenVideo')}
+                  aria-label={t('editor.fullscreenVideo')}
+                >
+                  ⛶
+                </button>
+              </div>
             </div>
             {videoError && <div className="ed-video-error">{t('editor.videoUnavailable')}</div>}
             <div className="ed-side-info">
-              <div className="mono">{formatClock(currentMs)} / {formatClock(durationMs)}</div>
               <div>{t('editor.count', { count: cues.length })}</div>
               {doc?.subtitleSource && (
                 <div>{t(`editor.sourceKind.${doc.subtitleSource}`, { defaultValue: doc.subtitleSource })}</div>
               )}
             </div>
+            <SubtitleStylePanel
+              style={style}
+              tab={inspectorTab}
+              onTabChange={handleInspectorTab}
+              onChange={updateStyle}
+              onApplyPreset={applyStylePreset}
+              onResetStyle={resetStyle}
+              onResetPosition={resetPosition}
+              onBottomCenter={bottomCenter}
+              burnMode={doc?.burnMode}
+            />
           </aside>
         </div>
 
@@ -745,7 +992,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
           currentMs={currentMs}
           playing={playing}
           revealTick={timelineRevealTick}
-          onChangeTime={updateCue}
+          onChangeTime={updateCueTiming}
           onSelect={selectCue}
           onSeek={seek}
         />

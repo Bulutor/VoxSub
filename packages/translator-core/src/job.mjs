@@ -36,7 +36,11 @@ import {
 } from './config.mjs';
 import { generate, ps, unloadModel } from './ollama.mjs';
 import { releaseAsrSession, getAsrStatus } from './asr.mjs';
-import { styleForPreset } from './styles.mjs';
+import {
+  buildAss,
+  defaultSubtitleStyle,
+  normalizeSubtitleStyle,
+} from './subtitle-style.mjs';
 import {
   createTranslationDraft,
   readTranslationDraft,
@@ -184,7 +188,16 @@ function buildConfigMarkdown(ctx) {
           : `${asr.gapFill.gaps?.length ?? 0} 个空档，补回 ${asr.gapFill.added ?? 0} 条（${gapFilled} 段有内容）`
         : '关闭';
   const styleText = style
-    ? `${options.stylePreset || 'landscape'} · ${style.fontName || '—'} ${style.fontSize || ''}`.trim()
+    ? [
+      options.stylePreset || 'landscape',
+      `${style.fontFamily || style.fontName || '—'} ${style.fontSize ?? ''}`.trim(),
+      style.color,
+      style.bold ? '粗体' : '常规',
+      style.italic ? '斜体' : null,
+      style.underline ? '下划线' : null,
+      `字距 ${style.letterSpacing ?? 0}`,
+      `位置 ${style.positionX ?? 50}% / ${style.positionY ?? 50}%`,
+    ].filter(Boolean).join(' · ')
     : '—';
   const calibrationText = [
     `修改 ${calibration?.edited ?? 0} 条`,
@@ -703,6 +716,7 @@ export async function prepareJob(opts, context = {}) {
     machineSummary: translation.summary,
     layout: translation.summary.layout ?? null,
     warnings,
+    style: defaultSubtitleStyle(targetLang, opts.stylePreset ?? 'landscape'),
     options: {
       burnMode: opts.burnMode ?? 'hard',
       bilingual: Boolean(opts.bilingual),
@@ -813,8 +827,6 @@ export async function exportJob(jobDir, context = {}) {
   progress('export', { percent: 60, message: 'probing' });
   const probeData = await probe(input);
   throwIfAborted(signal);
-  const videoStream = probeData.streams.find((s) => s.codec_type === 'video');
-
   // Every artifact is rebuilt from the calibrated cues (the machine draft is
   // never used here).
   const translatedSrt = path.join(work, 'translated.srt');
@@ -863,7 +875,10 @@ export async function exportJob(jobDir, context = {}) {
       ? path.join(exportDir, '02_translated_softsub.mkv')
       : path.join(exportDir, '02_translated_hardsub.mp4');
     let encoder = 'libx264';
-    const style = styleForPreset(options.stylePreset ?? 'landscape', targetLang, videoStream?.height);
+    const style = normalizeSubtitleStyle(doc.style, {
+      lang: targetLang,
+      preset: options.stylePreset ?? 'landscape',
+    });
     if (burnMode === 'soft') {
       progress('export', { percent: 78, message: 'muxing translated subtitles' });
       await muxSubtitle({
@@ -880,9 +895,14 @@ export async function exportJob(jobDir, context = {}) {
       } catch {
         encoder = 'libx264';
       }
+      const styledSubtitle = path.join(work, 'translated.styled.ass');
+      fs.writeFileSync(styledSubtitle, buildAss(cues, style, {
+        lang: targetLang,
+        preset: options.stylePreset ?? 'landscape',
+      }), 'utf8');
       const doBurn = (videoEncoder) => burnSubtitle({
         video: input,
-        subtitle: translatedSrt,
+        subtitle: styledSubtitle,
         out: stagedPath(artifact2),
         lang: targetLang,
         signal,

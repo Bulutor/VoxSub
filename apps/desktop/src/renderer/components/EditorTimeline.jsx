@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatClock, formatTick } from '../time';
+import {
+  NUDGE_STEP_MS,
+  nudgeCueTiming,
+  snapDragTiming,
+  timingGaps,
+} from '../subtitleTiming';
 
 const MAX_GROUPS = 3;
 const CUE_HEIGHT = 38;
@@ -22,6 +28,7 @@ const EDGE_SCROLL_ZONE = 56;
 const EDGE_SCROLL_MIN = 240;
 const EDGE_SCROLL_MAX = 1800;
 const TIMELINE_PADDING = 14;
+const SNAP_PX = 7;
 
 function zoomToSlider(zoom) {
   return Math.round((Math.log(zoom / ZOOM_MIN) / Math.log(ZOOM_MAX / ZOOM_MIN)) * ZOOM_SLIDER_STEPS);
@@ -90,6 +97,7 @@ export default function EditorTimeline({
   const { t } = useTranslation();
   const [zoom, setZoom] = useState(DEFAULT_MIN_ZOOM);
   const [preview, setPreview] = useState(null);
+  const [snapMs, setSnapMs] = useState(null);
   const [thumbnailState, setThumbnailState] = useState({ status: 'idle', frames: [] });
   const scrollRef = useRef(null);
   const dragRef = useRef(null);
@@ -130,6 +138,14 @@ export default function EditorTimeline({
     ? Math.ceil(clipWidth / VIDEO_TILE_WIDTH)
     : 0;
   const zoomSliderValue = zoomToSlider(zoom);
+  const selectedCue = useMemo(
+    () => cues.find((cue) => cue.id === selectedId) ?? null,
+    [cues, selectedId],
+  );
+  const selectedGaps = useMemo(
+    () => timingGaps(cues, selectedId),
+    [cues, selectedId],
+  );
   const ticks = useMemo(() => {
     const step = tickStep(zoom);
     const list = [];
@@ -251,6 +267,7 @@ export default function EditorTimeline({
       moved: false,
       live: { startMs: cue.startMs, endMs: cue.endMs },
     };
+    setSnapMs(null);
     onSelect(cue.id, { seek: false, revealList: true });
   };
 
@@ -260,18 +277,52 @@ export default function EditorTimeline({
     const dx = event.clientX - drag.startX;
     if (Math.abs(dx) > 2) drag.moved = true;
     const delta = dx / pxPerMs;
-    let startMs = drag.startMs;
-    let endMs = drag.endMs;
+    let desired;
     if (drag.mode === 'move') {
-      startMs = Math.max(0, Math.round(drag.startMs + delta));
-      endMs = Math.max(startMs + 100, Math.round(drag.endMs + delta));
+      desired = {
+        startMs: Math.round(drag.startMs + delta),
+        endMs: Math.round(drag.endMs + delta),
+      };
     } else if (drag.mode === 'start') {
-      startMs = Math.max(0, Math.min(drag.endMs - 100, Math.round(drag.startMs + delta)));
+      desired = {
+        startMs: Math.round(drag.startMs + delta),
+        endMs: drag.endMs,
+      };
     } else {
-      endMs = Math.max(drag.startMs + 100, Math.round(drag.endMs + delta));
+      desired = {
+        startMs: drag.startMs,
+        endMs: Math.round(drag.endMs + delta),
+      };
     }
-    drag.live = { startMs, endMs };
-    setPreview({ id: drag.id, startMs, endMs });
+    const movingEdge = drag.mode === 'start'
+      ? desired.startMs
+      : drag.mode === 'end'
+        ? desired.endMs
+        : null;
+    const targets = [0, Math.round(currentMs)];
+    if (durationMs > 0) targets.push(Math.round(durationMs));
+    for (const cue of cues) {
+      if (cue.id === drag.id) continue;
+      targets.push(cue.startMs, cue.endMs);
+    }
+    if (movingEdge !== null) {
+      targets.push(Math.round(movingEdge / 1000) * 1000);
+    } else {
+      targets.push(
+        Math.round(desired.startMs / 1000) * 1000,
+        Math.round(desired.endMs / 1000) * 1000,
+      );
+    }
+    const toleranceMs = Math.max(20, Math.min(150, SNAP_PX / pxPerMs));
+    const snapped = snapDragTiming(cues, drag.id, desired, {
+      mode: drag.mode,
+      durationMs,
+      targets,
+      toleranceMs,
+    });
+    drag.live = { startMs: snapped.startMs, endMs: snapped.endMs };
+    setSnapMs(snapped.snapMs);
+    setPreview({ id: drag.id, startMs: snapped.startMs, endMs: snapped.endMs });
   };
 
   const endDrag = (event, cue) => {
@@ -279,6 +330,7 @@ export default function EditorTimeline({
     dragRef.current = null;
     if (!drag) return;
     setPreview(null);
+    setSnapMs(null);
     if (drag.moved && drag.live) {
       onChangeTime(drag.id, drag.live);
     } else {
@@ -289,6 +341,19 @@ export default function EditorTimeline({
   const cancelDrag = () => {
     dragRef.current = null;
     setPreview(null);
+    setSnapMs(null);
+  };
+
+  const onCueKeyDown = (event, cue) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    const direction = event.key === 'ArrowRight' ? 1 : -1;
+    const mode = event.altKey ? 'start' : event.shiftKey ? 'end' : 'move';
+    const next = nudgeCueTiming(cues, cue.id, mode, direction * NUDGE_STEP_MS, durationMs);
+    event.preventDefault();
+    event.stopPropagation();
+    if (!next.changed) return;
+    onChangeTime(cue.id, { startMs: next.startMs, endMs: next.endMs });
+    onSelect(cue.id, { seek: false, revealList: true });
   };
 
   const timeAtClientX = (clientX) => {
@@ -408,6 +473,16 @@ export default function EditorTimeline({
           <span><i className="ed-legend-dot target" />{t('editor.trackTarget')}</span>
         </span>
         <span className="ed-timeline-hint">{t('editor.timelineHint')}</span>
+        {selectedCue && (
+          <span className="ed-timing-gaps mono">
+            {selectedGaps.beforeMs !== null && (
+              <span>{t('editor.gapBefore', { ms: selectedGaps.beforeMs })}</span>
+            )}
+            {selectedGaps.afterMs !== null && (
+              <span>{t('editor.gapAfter', { ms: selectedGaps.afterMs })}</span>
+            )}
+          </span>
+        )}
         <div className="ed-timeline-zoom">
           <button className="btn small ghost" type="button" onClick={() => setZoom((v) => Math.max(ZOOM_MIN, v / 1.6))}>−</button>
           <input
@@ -484,7 +559,9 @@ export default function EditorTimeline({
                             onPointerUp={(event) => endDrag(event, cue)}
                             onPointerCancel={cancelDrag}
                             onClick={(event) => event.stopPropagation()}
-                            title={`${index + 1}. ${sourceText}\n${targetText || t('editor.empty')}`}
+                            onKeyDown={(event) => onCueKeyDown(event, cue)}
+                            tabIndex={selectedId === cue.id ? 0 : -1}
+                            title={`${index + 1}. ${sourceText}\n${targetText || t('editor.empty')}\n${t('editor.timelineKeyHint')}`}
                           >
                             <span data-handle="start" className="ed-cue-handle start" />
                             {isSource && showNumber && <b className="ed-cue-number mono">{index + 1}</b>}
@@ -542,6 +619,13 @@ export default function EditorTimeline({
                 </div>
               </div>
             </div>
+          )}
+          {snapMs !== null && (
+            <div
+              className="ed-snap-line"
+              style={{ left: snapMs * pxPerMs }}
+              aria-hidden="true"
+            />
           )}
           <div
             className="ed-playhead"

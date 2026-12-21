@@ -14,7 +14,7 @@ VoxSub is a Windows desktop subtitle tool: import a video, let it run speech rec
 
 ## Download & install
 
-- **Installer (Windows 10/11 x64)**: [download the latest VoxSub](https://github.com/Bulutor/VoxSub/releases/latest) → `VoxSub-0.1.0-x64.exe`. Run it and choose your installation folder in the wizard.
+- **Installer (Windows 10/11 x64)**: [download the latest VoxSub](https://github.com/Bulutor/VoxSub/releases/latest) → `VoxSub-0.2.0-x64.exe`. Run it and choose your installation folder in the wizard.
 - The NSIS installer lets you pick the folder; the new logo is used for the installer, shortcuts and the application window.
 - The installer is not code-signed yet, so Windows SmartScreen may show “Unknown publisher”. Check the download source and choose “Run anyway”.
 - Bundled: FFmpeg, a portable Python runtime, the faster-whisper worker and the translation core. **Ollama, translation models and speech models** are downloaded on demand into the install folder by the in-app wizard (next section).
@@ -85,8 +85,11 @@ When a job is “Ready to calibrate”, click **Calibrate subtitles** (Fig. 1 �
 
 ![Subtitle calibration](docs/readme/03-editor-zh.png)
 
-**Figure 3 — Subtitle editor.** ① Top actions: back, **Unify glossary**, **AI chat check**, Generate files; ② quick filters: All / Needs work / Empty / Edited; ③ per-cue editing: timing, source text, translation and per-cue split/merge/delete actions. Source and translation are editable; timings can be typed. ④ Original video preview with follow-play; ⑤ timeline: click to seek, drag blocks or top handles to change start/end.
+**Figure 3 — Subtitle editor.** ① Top actions: back, **Unify glossary**, **AI chat check**, Generate files; ② quick filters: All / Needs work / Empty / Edited; ③ per-cue editing: timing, source text, translation and per-cue split/merge/delete actions. Source and translation are editable; timings can be typed. ④ Original video preview with live translation styling and custom playback controls; ⑤ timeline: click to seek, drag blocks or both edge handles to change start/end; ⑥ right-side **Subtitle style / Position** inspector.
 
+- **Subtitle timeline**: keep direct timecode entry and block dragging; dragging changes only the current cue and allows gaps before and after it. Edits enforce a 100 ms minimum duration and reject overlap with neighbouring cues. Dragging snaps to the playhead, whole seconds and adjacent edges. With a timeline cue focused, ←/→ moves 100 ms, Shift+←/→ trims the end and Alt+←/→ trims the start. The toolbar shows the selected cue's gaps. Legacy drafts that already contain overlapping cues are not silently moved; resolve those overlaps before further fine-tuning.
+- **Subtitle style**: the right panel applies one set of typography to all translated cues — font, size, bold/italic/underline, colour, letter spacing and eight presets — with live preview and autosave into the task draft.
+- **Subtitle position**: on the Position tab, drag the translation in the preview (or use arrow keys). It supports 3×3 snapping, bottom-center, reset and X/Y percentage fields; switching cues keeps the whole-track style. Style and position apply only to the translated hard-subtitle video (`02_translated_hardsub.mp4`) and editor preview. The original track, SRT and soft subtitles stay unchanged; soft-subtitle jobs show a notice that these settings are not written to the soft track.
 - Insert, split, merge and delete cues, or type a timecode directly.
 - **Unify glossary**: scans subtitles with `source term=unified translation`, previews old → unified phrasing, and writes back only after you confirm. The glossary is saved into the task and included in AI chat check files/prompts. Cues it cannot rewrite automatically appear as “Needs unification” for manual editing or AI chat checking.
 - Click **Generate files** when done.
@@ -157,7 +160,7 @@ npm start          # launch Electron with the production bundle
 ```
 
 ```powershell
-# Build the NSIS installer: apps\desktop\release\VoxSub-0.1.0-x64.exe
+# Build the NSIS installer: apps\desktop\release\VoxSub-0.2.0-x64.exe
 cd VoxSub\apps\desktop
 npm run dist:nsis
 

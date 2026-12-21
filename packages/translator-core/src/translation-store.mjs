@@ -9,8 +9,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { normalizeSubtitleStyle } from './subtitle-style.mjs';
 
-export const TRANSLATION_SCHEMA_VERSION = 1;
+export const TRANSLATION_SCHEMA_VERSION = 2;
 const MAX_CUES = 20000;
 const MAX_TEXT = 20000;
 
@@ -154,6 +155,10 @@ export function writeJsonAtomic(file, data) {
 export function createTranslationDraft(jobDir, doc) {
   const paths = translationPaths(jobDir);
   const cues = sanitizeCues(doc.cues ?? []);
+  const style = normalizeSubtitleStyle(doc.style, {
+    lang: doc.targetLang,
+    preset: doc.options?.stylePreset,
+  });
   const base = {
     schemaVersion: TRANSLATION_SCHEMA_VERSION,
     jobId: doc.jobId,
@@ -168,6 +173,7 @@ export function createTranslationDraft(jobDir, doc) {
     layout: doc.layout ?? null,
     warnings: Array.isArray(doc.warnings) ? doc.warnings : [],
     options: doc.options ?? {},
+    style,
     cues,
   };
   writeJsonAtomic(paths.machine, {
@@ -186,18 +192,33 @@ export function readTranslationDraft(jobDir) {
   if (!doc || typeof doc !== 'object' || !Array.isArray(doc.cues)) {
     throw new Error('translation draft is invalid');
   }
+  doc.schemaVersion = TRANSLATION_SCHEMA_VERSION;
   doc.cues = sanitizeCues(doc.cues);
+  doc.style = normalizeSubtitleStyle(doc.style, {
+    lang: doc.targetLang,
+    preset: doc.options?.stylePreset,
+  });
   doc.summary = summarizeTranslation(doc.cues);
   return doc;
 }
 
-export function saveTranslationDraft(jobDir, cues) {
+/**
+ * Save the calibration draft. `style` is optional so callers that only change
+ * cue text (for example AI review import) keep the task's current style.
+ */
+export function saveTranslationDraft(jobDir, cues, style = undefined) {
   const doc = readTranslationDraft(jobDir);
   const clean = sanitizeCues(cues);
   const next = {
     ...doc,
     updatedAt: new Date().toISOString(),
     cues: clean,
+    style: style === undefined
+      ? doc.style
+      : normalizeSubtitleStyle(style, {
+        lang: doc.targetLang,
+        preset: doc.options?.stylePreset,
+      }),
     summary: summarizeTranslation(clean),
   };
   writeJsonAtomic(translationPaths(jobDir).current, next);
