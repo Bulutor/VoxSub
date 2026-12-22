@@ -4,6 +4,8 @@
  * previous cue ends, and shrinking one boundary never moves a neighbour.
  */
 
+import { CUE_TRACK_COUNT, normalizeCueLayer } from '../../../../packages/translator-core/src/subtitle-style.mjs';
+
 export const MIN_CUE_MS = 100;
 export const NUDGE_STEP_MS = 100;
 
@@ -16,8 +18,12 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function findByOther(cues, id) {
-  return cues.filter((cue) => cue.id !== id);
+function sameTrackOthers(cues, id) {
+  const list = Array.isArray(cues) ? cues : [];
+  const cue = list.find((item) => item.id === id);
+  if (!cue) return [];
+  const layer = normalizeCueLayer(cue.layer);
+  return list.filter((item) => item.id !== id && normalizeCueLayer(item.layer) === layer);
 }
 
 /** Validate a proposed start/end pair against the minimum duration and every other cue. */
@@ -31,7 +37,7 @@ export function validateCueTiming(cues, id, startMs, endMs) {
     return { ok: false, reason: 'invalid' };
   }
   if (end - start < MIN_CUE_MS) return { ok: false, reason: 'tooShort' };
-  for (const other of findByOther(list, id)) {
+  for (const other of sameTrackOthers(list, id)) {
     const otherStart = finiteNumber(other.startMs, 0);
     const otherEnd = finiteNumber(other.endMs, 0);
     if (otherEnd > start && otherStart < end) {
@@ -41,8 +47,82 @@ export function validateCueTiming(cues, id, startMs, endMs) {
   return { ok: true };
 }
 
+/** Can this cue move to another track without overlapping a cue already there? */
+export function validateCueTrackChange(cues, id, targetLayer) {
+  const list = Array.isArray(cues) ? cues : [];
+  const cue = list.find((item) => item.id === id);
+  if (!cue) return { ok: false, reason: 'invalid' };
+  const layer = normalizeCueLayer(targetLayer);
+  const start = finiteNumber(cue.startMs, 0);
+  const end = finiteNumber(cue.endMs, 0);
+  for (const other of list) {
+    if (other.id === id || normalizeCueLayer(other.layer) !== layer) continue;
+    const otherStart = finiteNumber(other.startMs, 0);
+    const otherEnd = finiteNumber(other.endMs, 0);
+    if (otherEnd > start && otherStart < end) {
+      return { ok: false, reason: 'overlap', conflictId: other.id };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Find the first free track in the requested cycle direction. "浮" always
+ * checks all three tracks (the old +1 direction), "沉" the reverse, so an
+ * occupied intermediate track is skipped rather than blocking a free one.
+ */
+export function findAvailableCueTrack(cues, id, direction) {
+  const list = Array.isArray(cues) ? cues : [];
+  const cue = list.find((item) => item.id === id);
+  if (!cue) return null;
+  const current = normalizeCueLayer(cue.layer);
+  const step = Number(direction) < 0 ? -1 : 1;
+  for (let distance = 1; distance < CUE_TRACK_COUNT; distance += 1) {
+    const target = normalizeCueLayer(current + step * distance);
+    if (validateCueTrackChange(list, id, target).ok) return target;
+  }
+  return null;
+}
+
+/**
+ * Pick a track and interval for a new empty cue inserted after `afterId`.
+ * Prefer the anchor cue's track; try the other tracks when there is no 100ms
+ * room. Only same-track cues restrict the interval; snaps to other tracks are
+ * allowed. Returns null when no track has enough room.
+ */
+export function findInsertionSlot(cues, afterId, {
+  maxDurationMs = 1000,
+  minDurationMs = MIN_CUE_MS,
+} = {}) {
+  const list = Array.isArray(cues) ? cues : [];
+  if (!list.length) return null;
+  const anchorIndex = list.findIndex((cue) => cue.id === afterId);
+  const anchor = anchorIndex >= 0 ? list[anchorIndex] : list[list.length - 1];
+  const start = finiteNumber(anchor?.endMs, 0);
+  const anchorLayer = normalizeCueLayer(anchor?.layer);
+  const maxDuration = Math.max(MIN_CUE_MS, Math.round(finiteNumber(maxDurationMs, 1000)));
+  const minDuration = Math.max(1, Math.round(finiteNumber(minDurationMs, MIN_CUE_MS)));
+  for (let step = 0; step < CUE_TRACK_COUNT; step += 1) {
+    const layer = normalizeCueLayer(anchorLayer + step);
+    const same = list.filter((cue) => cue.id !== anchor.id && normalizeCueLayer(cue.layer) === layer);
+    const overlapsStart = same.some((cue) => (
+      finiteNumber(cue.endMs, 0) > start && finiteNumber(cue.startMs, 0) <= start
+    ));
+    if (overlapsStart) continue;
+    const upcoming = same
+      .map((cue) => finiteNumber(cue.startMs, 0))
+      .filter((value) => value > start);
+    const nextStart = upcoming.length ? Math.min(...upcoming) : Number.POSITIVE_INFINITY;
+    const end = Math.min(start + maxDuration, nextStart);
+    if (end - start >= minDuration) {
+      return { layer, startMs: start, endMs: Math.round(end) };
+    }
+  }
+  return null;
+}
+
 function allowedMoveRanges(cues, id, duration, maxEnd) {
-  const sorted = findByOther(cues, id)
+  const sorted = sameTrackOthers(cues, id)
     .map((cue) => ({
       startMs: Math.max(0, finiteNumber(cue.startMs, 0)),
       endMs: Math.max(0, finiteNumber(cue.endMs, 0)),
@@ -83,7 +163,7 @@ export function clampDragTiming(cues, id, desired, { mode = 'move', durationMs =
   const list = Array.isArray(cues) ? cues : [];
   const cue = list.find((item) => item.id === id);
   if (!cue) return { startMs: finiteNumber(desired?.startMs, 0), endMs: finiteNumber(desired?.endMs, 0) };
-  const others = findByOther(list, id);
+  const others = sameTrackOthers(list, id);
   const limit = Number(durationMs) > 0 ? Math.round(Number(durationMs)) : Number.POSITIVE_INFINITY;
 
   if (mode === 'start') {
@@ -215,14 +295,17 @@ export function alignCueEdgeToPlayhead(cue, mode, playheadMs, direction) {
     : { startMs, endMs: playhead, changed: true };
 }
 
-/** Visible breathing room before/after a cue in the chronological order. */
+/** Visible breathing room before/after a cue on its own track. */
 export function timingGaps(cues, id) {
-  const sorted = [...(cues ?? [])].sort((a, b) => (
+  const list = Array.isArray(cues) ? cues : [];
+  const cue = list.find((item) => item.id === id);
+  if (!cue) return { beforeMs: null, afterMs: null };
+  const layer = normalizeCueLayer(cue.layer);
+  const sorted = list.filter((item) => normalizeCueLayer(item.layer) === layer).sort((a, b) => (
     a.startMs - b.startMs || a.endMs - b.endMs || String(a.id).localeCompare(String(b.id))
   ));
   const index = sorted.findIndex((cue) => cue.id === id);
   if (index < 0) return { beforeMs: null, afterMs: null };
-  const cue = sorted[index];
   return {
     beforeMs: index > 0 ? Math.max(0, cue.startMs - sorted[index - 1].endMs) : null,
     afterMs: index < sorted.length - 1 ? Math.max(0, sorted[index + 1].startMs - cue.endMs) : null,

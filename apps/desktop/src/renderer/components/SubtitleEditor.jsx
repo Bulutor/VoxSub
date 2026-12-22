@@ -17,7 +17,12 @@ import VideoRateMenu from './VideoRateMenu';
 import ExportArtifactsDialog from './ExportArtifactsDialog';
 import ShortcutGuideModal from './ShortcutGuideModal';
 import { formatClock, parseClock } from '../time';
-import { MIN_CUE_MS, pickNeighborAfterDelete, validateCueTiming } from '../subtitleTiming';
+import {
+  findAvailableCueTrack,
+  findInsertionSlot,
+  pickNeighborAfterDelete,
+  validateCueTiming,
+} from '../subtitleTiming';
 import {
   anchorSourcePosition,
   applySubtitleSlotPreset,
@@ -115,6 +120,7 @@ const EditorRow = React.memo(function EditorRow({
   index,
   selected,
   active,
+  canMerge = false,
   onSelect,
   onUpdate,
   onUpdateTime,
@@ -193,7 +199,12 @@ const EditorRow = React.memo(function EditorRow({
         >
           ⧉
         </button>
-        <button type="button" title={t('editor.merge')} onClick={(event) => { event.stopPropagation(); onMerge(cue.id); }}>⤵</button>
+        <button
+          type="button"
+          title={canMerge ? t('editor.merge') : t('editor.mergeNoSameTrack')}
+          disabled={!canMerge}
+          onClick={(event) => { event.stopPropagation(); onMerge(cue.id); }}
+        >⤵</button>
         <button
           type="button"
           className={confirming ? 'danger' : ''}
@@ -901,48 +912,46 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   }, [bump]);
 
   const mergeCue = useCallback((id) => {
-    setCues((prev) => {
-      const index = prev.findIndex((cue) => cue.id === id);
-      if (index < 0 || index >= prev.length - 1) return prev;
-      const a = prev[index];
-      const b = prev[index + 1];
-      const merged = {
-        ...a,
-        endMs: Math.max(a.endMs, b.endMs),
-        sourceText: [a.sourceText, b.sourceText].filter(Boolean).join('\n'),
-        targetText: [a.targetText, b.targetText].filter(Boolean).join('\n'),
-        flags: [],
-        reviewed: false,
-        edited: true,
-        fallback: Boolean(a.fallback && b.fallback),
-      };
-      return [...prev.slice(0, index), merged, ...prev.slice(index + 2)];
-    });
+    const prev = cuesRef.current;
+    const index = prev.findIndex((cue) => cue.id === id);
+    if (index < 0) return;
+    const a = prev[index];
+    const nextIndex = prev.findIndex((cue, i) => (
+      i > index && normalizeCueLayer(cue.layer) === normalizeCueLayer(a.layer)
+    ));
+    if (nextIndex < 0) return;
+    const b = prev[nextIndex];
+    const merged = {
+      ...a,
+      endMs: Math.max(a.endMs, b.endMs),
+      sourceText: [a.sourceText, b.sourceText].filter(Boolean).join('\n'),
+      targetText: [a.targetText, b.targetText].filter(Boolean).join('\n'),
+      flags: [],
+      reviewed: false,
+      edited: true,
+      fallback: Boolean(a.fallback && b.fallback),
+    };
+    const next = prev.filter((_, i) => i !== index && i !== nextIndex);
+    next.splice(index, 0, merged);
+    cuesRef.current = next;
+    setCues(next);
     bump();
   }, [bump]);
 
   const insertCue = useCallback((id) => {
     const list = cuesRef.current;
-    const at = list.findIndex((item) => item.id === id);
-    const anchor = list[at] ?? list[list.length - 1];
-    const start = anchor ? anchor.endMs : 0;
-    const nextStart = list[at + 1]?.startMs;
-    if (nextStart !== undefined && nextStart - start < MIN_CUE_MS) {
+    const slot = findInsertionSlot(list, id);
+    if (!slot) {
       setError(t('editor.noRoomForCue'));
       return;
     }
     setCues((prev) => {
       const index = prev.findIndex((cue) => cue.id === id);
-      const cue = prev[index] ?? prev[prev.length - 1];
-      const currentStart = cue ? cue.endMs : 0;
-      const followingStart = prev[index + 1]?.startMs;
-      const end = followingStart && followingStart > currentStart
-        ? Math.min(currentStart + 1000, followingStart)
-        : currentStart + 1000;
+      const anchorIndex = index >= 0 ? index : prev.length - 1;
       const inserted = {
         id: makeCueId(),
-        startMs: currentStart,
-        endMs: end,
+        startMs: slot.startMs,
+        endMs: slot.endMs,
         sourceText: '',
         targetText: '',
         draftText: '',
@@ -951,10 +960,11 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
         edited: true,
         fallback: false,
         position: styleRef.current ? defaultCuePosition(styleRef.current) : undefined,
-        layer: 0,
+        layer: slot.layer,
       };
-      return [...prev.slice(0, index + 1), inserted, ...prev.slice(index + 1)];
+      return [...prev.slice(0, anchorIndex + 1), inserted, ...prev.slice(anchorIndex + 1)];
     });
+    setError('');
     bump();
   }, [bump, t]);
 
@@ -977,13 +987,18 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     const cue = prev.find((item) => item.id === id);
     if (!cue) return;
     const currentLayer = normalizeCueLayer(cue.layer);
-    const layer = normalizeCueLayer(currentLayer + delta);
+    const layer = findAvailableCueTrack(prev, id, delta);
+    if (layer === null) {
+      setError(t('editor.layerAllTracksBusy'));
+      return;
+    }
     if (layer === currentLayer) return;
     const next = prev.map((item) => (item.id === id ? { ...item, layer } : item));
     cuesRef.current = next;
     setCues(next);
+    setError('');
     bump();
-  }, [bump]);
+  }, [bump, t]);
 
   const activeCues = useMemo(() => cues
     .map((cue, index) => ({ cue, index, layer: normalizeCueLayer(cue.layer) }))
@@ -1014,6 +1029,16 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   }), [cues]);
 
   const indexById = useMemo(() => new Map(cues.map((cue, index) => [cue.id, index])), [cues]);
+  const mergeableIds = useMemo(() => {
+    const seenLayers = new Set();
+    const mergeable = new Set();
+    for (let index = cues.length - 1; index >= 0; index -= 1) {
+      const layer = normalizeCueLayer(cues[index].layer);
+      if (seenLayers.has(layer)) mergeable.add(cues[index].id);
+      seenLayers.add(layer);
+    }
+    return mergeable;
+  }, [cues]);
 
   const visibleCues = useMemo(() => cues.filter((cue) => {
     if (filter === 'empty') return !String(cue.targetText ?? '').trim();
@@ -1316,6 +1341,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                     index={indexById.get(cue.id) ?? 0}
                     selected={selectedId === cue.id}
                     active={activeIdSet.has(cue.id)}
+                    canMerge={mergeableIds.has(cue.id)}
                     onSelect={selectCue}
                     onUpdate={updateCue}
                     onUpdateTime={updateCueTiming}

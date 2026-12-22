@@ -58,6 +58,7 @@ test('the review-mode and AI chat review namespaces have matching keys in all th
 test('new timeline and subtitle-style labels exist in every locale', () => {
   const requiredEditor = [
     'gapBefore', 'gapAfter', 'timelineKeyHint', 'timeOverlap', 'timeTooShort', 'sourceContext',
+    'layerAllTracksBusy', 'mergeNoSameTrack',
     'resizeColumns', 'resizeColumnsHint', 'resizeTimeline', 'resizeTimelineHint',
     'playbackRate', 'playbackRateHint', 'seekStep', 'seekStepHint', 'shortcutHint',
     'lockPlayheadHint', 'unlockPlayheadHint',

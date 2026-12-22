@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {
   alignCueEdgeToPlayhead,
   clampDragTiming,
+  findAvailableCueTrack,
+  findInsertionSlot,
   nudgeCueTiming,
   pickNeighborAfterDelete,
   snapDragTiming,
   snapTimingValue,
   timingGaps,
+  validateCueTrackChange,
   validateCueTiming,
 } from '../../../apps/desktop/src/renderer/subtitleTiming.js';
 
@@ -186,4 +189,86 @@ test('gap readout follows chronological order even when cues are unsorted', () =
   ], 'b');
   assert.deepEqual(gaps, { beforeMs: 500, afterMs: 1500 });
   assert.deepEqual(timingGaps(cues(), 'a'), { beforeMs: null, afterMs: 0 });
+});
+
+test('time conflicts are limited to the same track; other-track overlaps are allowed through edits', () => {
+  const list = [
+    { id: 'bottom-a', startMs: 0, endMs: 2000, layer: 0 },
+    { id: 'top', startMs: 1000, endMs: 3000, layer: 1 },
+    { id: 'bottom-b', startMs: 4000, endMs: 5000, layer: 0 },
+  ];
+  assert.equal(validateCueTiming(list, 'top', 0, 4000).ok, true);
+  assert.deepEqual(validateCueTiming(list, 'bottom-a', 1500, 4500), {
+    ok: false, reason: 'overlap', conflictId: 'bottom-b',
+  });
+  assert.equal(validateCueTiming(list, 'bottom-a', 1500, 4000).ok, true);
+  assert.deepEqual(
+    clampDragTiming(list, 'bottom-a', { startMs: 0, endMs: 4500 }, { mode: 'end', durationMs: 6000 }),
+    { startMs: 0, endMs: 4000 },
+  );
+  assert.deepEqual(
+    clampDragTiming(list, 'bottom-a', { startMs: 1500, endMs: 3500 }, { mode: 'move', durationMs: 6000 }),
+    { startMs: 1500, endMs: 3500 },
+  );
+  assert.deepEqual(
+    clampDragTiming(list, 'bottom-a', { startMs: 3000, endMs: 5000 }, { mode: 'move', durationMs: 6000 }),
+    { startMs: 2000, endMs: 4000 },
+  );
+  assert.deepEqual(
+    clampDragTiming(list, 'top', { startMs: 3500, endMs: 5500 }, { mode: 'move', durationMs: 6000 }),
+    { startMs: 3500, endMs: 5500 },
+  );
+  assert.deepEqual(nudgeCueTiming(list, 'bottom-a', 'end', 2500, 6000), {
+    startMs: 0, endMs: 4000, changed: true,
+  });
+  assert.deepEqual(timingGaps([
+    { id: 'p', startMs: 0, endMs: 1000, layer: 0 },
+    { id: 'other', startMs: 1500, endMs: 2000, layer: 1 },
+    { id: 'x', startMs: 3000, endMs: 4000, layer: 0 },
+    { id: 'n', startMs: 4500, endMs: 5000, layer: 0 },
+  ], 'x'), { beforeMs: 2000, afterMs: 500 });
+});
+
+test('track changes and insertion skip occupied tracks and report when three tracks are full', () => {
+  const full = [
+    { id: 'a', startMs: 0, endMs: 1000, layer: 0 },
+    { id: 'mid', startMs: 0, endMs: 1000, layer: 1 },
+    { id: 'top', startMs: 0, endMs: 1000, layer: 2 },
+  ];
+  assert.deepEqual(validateCueTrackChange(full, 'a', 1), {
+    ok: false, reason: 'overlap', conflictId: 'mid',
+  });
+  assert.equal(findAvailableCueTrack(full, 'a', 1), null);
+  assert.equal(findAvailableCueTrack(full, 'a', -1), null);
+  const skipUp = [
+    { id: 'a', startMs: 0, endMs: 1000, layer: 0 },
+    { id: 'mid', startMs: 0, endMs: 1000, layer: 1 },
+    { id: 'top', startMs: 2000, endMs: 3000, layer: 2 },
+  ];
+  assert.equal(findAvailableCueTrack(skipUp, 'a', 1), 2);
+  const skipDown = [
+    { id: 'a', startMs: 0, endMs: 1000, layer: 0 },
+    { id: 'mid', startMs: 2000, endMs: 3000, layer: 1 },
+    { id: 'top', startMs: 0, endMs: 1000, layer: 2 },
+  ];
+  assert.equal(findAvailableCueTrack(skipDown, 'a', -1), 1);
+
+  const insertion = [
+    { id: 'anchor', startMs: 0, endMs: 1000, layer: 1 },
+    { id: 'top-next', startMs: 2000, endMs: 3000, layer: 1 },
+    { id: 'bottom-block', startMs: 1100, endMs: 1200, layer: 0 },
+  ];
+  assert.deepEqual(findInsertionSlot(insertion, 'anchor'), { layer: 1, startMs: 1000, endMs: 2000 });
+  const tight = [insertion[0], { ...insertion[1], startMs: 1060, endMs: 2000 }, insertion[2]];
+  assert.deepEqual(findInsertionSlot(tight, 'anchor'), { layer: 2, startMs: 1000, endMs: 2000 });
+  const allBlocked = [insertion[0], tight[1], { ...insertion[2], startMs: 1050, endMs: 1500 }, { id: 'top-block', startMs: 1080, endMs: 1500, layer: 2 }];
+  assert.equal(findInsertionSlot(allBlocked, 'anchor'), null);
+  const occupiedStart = [insertion[0], { id: 'occupied', startMs: 900, endMs: 1500, layer: 1 }];
+  assert.deepEqual(findInsertionSlot(occupiedStart, 'anchor'), { layer: 2, startMs: 1000, endMs: 2000 });
+  const anchorTop = [
+    { id: 'anchor', startMs: 0, endMs: 1000, layer: 2 },
+    { id: 'bottom', startMs: 0, endMs: 1000, layer: 0 },
+    { id: 'middle-late', startMs: 1000, endMs: 2000, layer: 1 },
+  ];
+  assert.deepEqual(findInsertionSlot(anchorTop, 'anchor'), { layer: 2, startMs: 1000, endMs: 2000 });
 });

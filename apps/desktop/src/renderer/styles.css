@@ -1111,6 +1111,8 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-s
   cursor: pointer;
 }
 .ed-tools button:hover { color: var(--text); border-color: #3a4e68; }
+.ed-tools button:disabled { opacity: .35; cursor: not-allowed; }
+.ed-tools button:disabled:hover { color: var(--faint); border-color: var(--border); }
 .ed-tools button.danger {
   width: auto;
   padding: 0 4px;
