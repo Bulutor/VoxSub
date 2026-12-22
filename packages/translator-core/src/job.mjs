@@ -76,14 +76,51 @@ function tagMatches(tag, lang) {
   return LANG_TAGS[lang].some((x) => t === x || t.startsWith(`${x}-`));
 }
 
-function jobStamp() {
-  const d = new Date();
+function jobStamp(date = new Date()) {
+  const d = date;
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-function slug(input) {
-  return path.basename(input, path.extname(input)).replace(/[^\w.-]+/g, '_').slice(0, 40) || 'job';
+const JOB_NAME_MAX_CHARS = 80;
+
+/**
+ * Readable task folder name: local upload timestamp plus the original upload
+ * filename without its extension. Only characters Windows forbids in a folder
+ * name are replaced; the basename is capped so the nested work/export paths
+ * stay within practical Windows limits. Collision suffixes are added later.
+ */
+export function jobFolderName(input, date = new Date()) {
+  const base = path.basename(String(input ?? ''));
+  const extension = path.extname(base);
+  const stem = extension ? base.slice(0, -extension.length) : base;
+  const safe = stem
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(/[. ]+$/g, '');
+  const name = Array.from(safe).slice(0, JOB_NAME_MAX_CHARS).join('').replace(/[. ]+$/g, '');
+  return `${jobStamp(date)}-${name || 'job'}`;
+}
+
+/**
+ * Atomically create a task folder for a new upload. The timestamp + original
+ * name is used when possible; same-second uploads with the same name get -2,
+ * -3, ... instead of a random suffix. Existing task folders are never touched.
+ */
+export function createUniqueJobDir(outRoot, input, date = new Date()) {
+  const root = path.resolve(outRoot);
+  fs.mkdirSync(root, { recursive: true });
+  const base = jobFolderName(input, date);
+  for (let index = 1; index < 1000; index += 1) {
+    const jobId = index === 1 ? base : `${base}-${index}`;
+    const jobDir = path.join(root, jobId);
+    try {
+      fs.mkdirSync(jobDir);
+      return { jobId, jobDir };
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+    }
+  }
+  throw new Error(`无法为「${path.basename(String(input ?? ''))}」创建不重名的任务文件夹`);
 }
 
 function formatDuration(ms) {
@@ -442,8 +479,7 @@ export async function prepareJob(opts, context = {}) {
   const targetLang = opts.targetLang;
   if (!SUPPORTED_LANGS.includes(targetLang)) throw new Error(`unsupported target: ${targetLang}`);
   const outRoot = path.resolve(opts.outRoot ?? 'jobs');
-  const jobId = `${jobStamp()}-${slug(input)}-${Math.random().toString(36).slice(2, 6)}`;
-  const jobDir = path.join(outRoot, jobId);
+  const { jobId, jobDir } = createUniqueJobDir(outRoot, input);
   const work = path.join(jobDir, 'work');
   const exportDir = path.join(jobDir, 'export');
   fs.mkdirSync(work, { recursive: true });

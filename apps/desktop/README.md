@@ -77,6 +77,7 @@ npm run dist:dir   # 仅生成 release\win-unpacked
 - 设置文件：`<APP_DATA>/settings.json`（开发版在仓库根目录，已在 `.gitignore` 中）。字段：`outputDir`、`outputDirHistory`。
 - 默认产出目录：安装包 `<安装目录>\output`；开发版 `<仓库>\.voxsub-data\output`。`VOXSUB_JOBS_DIR` 可覆盖默认值（测试/截图夹具用）。
 - `currentOutputDir()` 是新建任务与导出使用的根目录；`job:add` 把 `outRoot` 设为当前目录。**已有任务在队列记录里保留自己的 `jobDir`/`outRoot`，不会被搬迁**。
+- 新任务的任务文件夹由 `jobFolderName()` 生成为 `YYYYMMDD-HHMMSS-原上传文件名（不含扩展名）`，只替换 Windows 不允许的字符、末尾点/空格，并按 80 字截断；`createUniqueJobDir()` 在目录已存在时依次追加 `-2`、`-3`，不再加随机4位码。`exportJob()` 仍固定写入 `<jobDir>/export`：重新生成会通过暂存替换刷新同一目录，不新建历史版本；已有旧任务目录不改名。
 - 队列文件仍放在 `<APP_DATA>/jobs/queue.json`（或 `VOXSUB_JOBS_DIR` 目录），避免改目录后任务列表消失。
 - `JobQueue` 新增 `allowedRoots`（数组或函数）。`main.cjs` 传入 `jobRootHistory`：当前输出目录 + 历史目录 + 旧 jobs 根目录；删除/重试/读取草稿/预览文件都用它校验路径。`allowedFile()`、`jobDirOf()` 也改成动态根目录。
 - 设置 IPC：`dialog:pickOutputDir`、`settings:get`、`settings:setOutputDir`、`settings:resetOutputDir`。保存前 `runtime-layout.cjs` 的 `validateOutputDir()` 检查绝对路径、是否目录、是否可写。
