@@ -5,8 +5,9 @@
 ## 安装
 
 ```powershell
+# 在仓库根目录执行
 py -3.12 -m venv .venv-asr
-.\.venv-asr\Scripts\python.exe -m pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+.\.venv-asr\Scripts\python.exe -m pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple -r python\asr-worker\requirements.txt
 ```
 
 模型默认从 `hf-mirror.com` 下载到 `models\faster-whisper`。
@@ -18,7 +19,7 @@ $env:HF_ENDPOINT='https://hf-mirror.com'
 $env:HF_HOME='.hf-cache'
 $env:HF_HUB_DISABLE_XET='1'
 
-.\.venv-asr\Scripts\python.exe transcribe.py `
+.\.venv-asr\Scripts\python.exe python\asr-worker\transcribe.py `
   --input video.mp4 `
   --output out.srt `
   --model small `
@@ -36,4 +37,4 @@ $env:HF_HUB_DISABLE_XET='1'
 - **不依赖系统 FFmpeg**：PyAV 自带解码；任务层仍用 FFmpeg 做封装/烧录。
 - **语言 ID**：`--language auto` 用 Whisper 的 `info.language`；纯文本 SRT 由 Node 侧脚本识别。
 - 首次下载模型约 500MB（small）；`medium`/`large-v3` 更大。
-- 模型缓存、HF 缓存都在 D 盘，避免 C 盘空间不足。
+- 模型缓存与 HF 缓存写入 `VOXSUB_ASR_MODEL_DIR`、`HF_HOME` 指定的目录；请预留足够的磁盘空间。

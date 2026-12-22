@@ -12,7 +12,7 @@ SRT/视频
 → 断行/CPS/最小时长
 → 写入 work/translation.json（待校准）
 → 人工校准（桌面端双列 + 时间轴）
-→ 四产物 + 可选双语 + 翻译配置
+→ 多选产物（硬/软字幕视频、原语言/双语视频、SRT）+ 配置与 manifest
 ```
 
 这是 CLI/任务内核，不含 Electron UI；桌面壳在 `apps/desktop`。
@@ -64,14 +64,14 @@ node src/cli.mjs --input a.srt --target zh --review off
 node src/cli.mjs --input video.mp4 --target zh --asr-model medium --asr-device cuda --asr-compute float16 --bilingual
 ```
 
-### 完整任务：四产物
+### 完整任务：从准备到导出
 
 ```powershell
 node src/job-cli.mjs --input video.mp4 --target th --source auto --burn hard --encoder auto --style landscape --draft-model qwen3.5-4b --review-model auto --keep-alive 2h --bilingual
 node src/job-cli.mjs --input video.mp4 --target zh --asr-model medium --asr-device cuda --asr-compute float16 --asr-persistent
 ```
 
-`job-cli` 走 `runJob = prepareJob + exportJob` 的兼容路径，自动用机器稿导出；桌面端在两者之间插入校准页。
+`job-cli` 走 `runJob = prepareJob + exportJob` 的兼容路径，自动用机器稿导出；桌面端在两者之间插入校准页，并按弹窗勾选传入 `artifacts`。CLI 不传选择时保留历史全量行为（原/译字幕视频、原/译 SRT，`--bilingual` 再加双语 SRT）；`06_bilingual_hardsub.mp4` 等新产物由桌面端选择生成。
 
 输出：
 
@@ -91,6 +91,7 @@ jobs/<job-id>/export/
   04_translated.srt
   05_bilingual.srt           # 可选
   manifest.json              # calibration: edited/timeAdjusted/added/removed/empty
+  06_bilingual_hardsub.mp4   # 桌面端选择双语视频时生成（始终烧录原文+译文）
 ```
 
 ### 准备 / 导出两段式
@@ -102,7 +103,7 @@ const result = await exportJob(prepared.jobDir, { allowEmpty: false });
 ```
 
 - `prepareJob` 只做探测/ASR/翻译/布局，返回可 JSON 化的摘要，不生成视频。
-- `exportJob` 重新读 `translation.json`，校验时间与空译（`allowEmpty` 控制），然后重建全部 SRT、两个视频、配置和 manifest。
+- `exportJob` 重新读 `translation.json`，校验时间与空译（`allowEmpty` 控制），然后按 `artifacts` 选择重建 SRT、视频、配置和 manifest；未选择的历史 VoxSub 产物会在整体替换前清理，无关文件保留。
 - 校准稿中的 `edited` 与 `translation.machine.json` 的差异会写进配置和 manifest。
 
 ## 流程
@@ -112,7 +113,7 @@ const result = await exportJob(prepared.jobDir, { allowEmpty: false });
 3. `cue-clean.mjs` 裁剪相邻 ASR 条的重复前缀（严格字符串前缀，避免同一句翻译两次）。
 4. `job.mjs` 先按需释放 ASR 显存，再预热初翻/复核模型（`num_ctx` 与真实请求一致，避免二次加载），然后调 `pipeline.mjs`：按任务选择的模型分批、JSON Schema、缺条修复/单条回退；空译先重试，仍空则回退源文并打 `source_fallback`；`flagged` 质量抽检按标记、高风险、分层随机采样选条，复核只采纳能减少问题且不新增问题的候选。质量默认 ASR 为 `large-v3`。
 5. `layout.mjs`：按语言断行、两行平衡、CPS、最小时长/时长上限；不静默丢字。
-6. `translation-store.mjs` 写 `translation.json` / `translation.machine.json`；桌面端校准后，`exportJob` 以 `translation.json` 为唯一来源重建四产物、可选双语、配置和 manifest；01 是软字幕（带 `subtitleFile` 供桌面端叠加预览），02 硬/软可选。
+6. `translation-store.mjs` 写 `translation.json` / `translation.machine.json`；桌面端校准后，`exportJob` 以 `translation.json` 为唯一来源按选择重建产物、配置和 manifest；01 是软字幕（带 `subtitleFile` 供桌面端叠加预览），02 硬/软可选，06 是可选双语硬字幕。
 7. `ffmpeg.mjs`：实际试编码后选择 NVENC/QSV/AMF，失败回退 libx264（`veryfast`）；`styles.mjs` 提供横屏/竖屏/电影样式。HEVC 等 Chromium 不可播的输入会额外生成 `work/preview.mp4`（H.264/720p）供校准页预览。
 8. `queue.mjs`：串行、JSON 持久化、AbortSignal 取消；新增 `review`（待校准）与 `exporting`（导出）状态，删除任务时连同任务目录一起删除。
 
@@ -132,10 +133,11 @@ const result = await exportJob(prepared.jobDir, { allowEmpty: false });
 ## 测试
 
 ```powershell
-node --test
+# 在 packages\translator-core 下
+npm test -- --test-concurrency=1
 ```
 
-当前 93 个测试：SRT/时间戳、5 语种识别、标签、布局、FFmpeg 探测/软封装/硬烧录/编码器/abort、队列持久化/取消/待校准/导出/删除目录、样式、翻译校验、模型 profile、校准稿存储与差异、ASR 重叠裁剪、空译重试与回退（本地假 Ollama），以及 ASR 常驻会话的 ready 超时恢复、请求超时/取消后的进程树回收、UTF-8 分块解码和 Qwen 临时目录清理（假 worker）；新增 8 方向复核路由、候选裁决/拒绝/冲突、分层抽样、确定性校验、HY-MT 初翻协议、预设、复核审计持久化、跨文字长度阈值与同 code 不同 detail 的 flag 比较测试。
+测试覆盖 SRT/时间戳、5 语种识别、标签、布局、FFmpeg 探测/软封装/硬烧录/编码器/abort、队列持久化/取消/待校准/导出/删除目录、样式、翻译校验、模型 profile、校准稿存储与差异、ASR 重叠裁剪、空译重试与回退（本地假 Ollama）、ASR 常驻会话的 ready 超时恢复/取消回收/UTF-8 解码/Qwen 临时目录清理（假 worker）、8 方向复核路由、候选裁决/拒绝/冲突、分层抽样、确定性校验、HY-MT 初翻协议、预设、复核审计持久化、跨文字长度阈值与 flag 比较，以及桌面端三轨时间轴、逐条位置/样式、快捷键、多语言文案、导出选择与任务目录命名。以实际测试命令输出为准。
 
 ## 2026-12-18 P0 24 条试点结论摘要
 

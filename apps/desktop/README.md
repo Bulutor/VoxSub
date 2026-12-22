@@ -24,7 +24,7 @@ apps/desktop/
 │     ├─ components/EditorResizeHandle.jsx   可拖动/可键盘操作的编辑器分栏分隔条
 │     ├─ editorLayout.js                  三栏尺寸、最小边界、夹紧与全局持久化（纯函数，可单测）
 │     ├─ subtitleTiming.js                时间轴留白/重叠/吸附/键盘微调规则（纯函数，可单测）
-│     ├─ timelineLayout.js                字幕条紧凑高度、最多两组轨道分配与时间轴内容高度（纯函数，可单测）
+│     ├─ timelineLayout.js                字幕条紧凑高度、三轨分配与时间轴内容高度（纯函数，可单测）
 │     ├─ locales/{zh,en,th}.json          界面三语
 │     ├─ assets/logo.png                  头部 logo（来自 build/icon.png）
 │     └─ styles.css
@@ -32,11 +32,11 @@ apps/desktop/
 └─ package.json                           electron-builder 配置
 ```
 
-核心翻译/复核/AI chat 校验逻辑在 `packages/translator-core/src/`；测试在 `packages/translator-core/test/`。`src/subtitle-style.mjs` 是桌面预览与硬字幕导出共用的样式模型和 ASS 生成器。
+核心翻译/复核/AI chat 校验逻辑在 `packages/translator-core/src/`；测试在 `packages/translator-core/test/`。`packages/translator-core/src/subtitle-style.mjs` 是桌面预览与硬字幕导出共用的样式模型和 ASS 生成器；用户级编辑器说明见根目录 `docs/editor.md` / `docs/editor.en.md`。
 
 ## 开发运行
 
-PowerShell（在 `apps\desktop` 下）：
+需要 Node.js 22.12+（锁文件中的部分构建依赖要求 `>=22.12.0`）。PowerShell（在 `apps\desktop` 下）：
 
 ```powershell
 npm install
@@ -49,15 +49,17 @@ npm start          # 用已有 dist 启动 Electron（生产模式）
 
 - 开发时 `dev-electron.mjs` 监听 `apps/desktop/src`（main/preload/runtime-layout）与 `packages/translator-core/src`，变化 300 ms 防抖后自动重启 Electron；如果先手动改了主进程代码，旧 Electron 进程不会装载新版本，需要重启 `npm run dev`。
 - `src/renderer/locales/*.json` 由 Vite 插件触发整页重载，确保 i18next 拿到新语言资源而不是继续显示旧 key。
-- 编辑器布局偏好的键是 `voxsub.editor-layout.v1`：值形如 `{ leftRatio: 0.58, timelineHeight: 208 }`，读取会做容错和边界夹紧，不进入任务草稿或导出数据。时间轴高度范围 192–300 px；每条字幕色块高 28 px，双轨成对、最多两组（仅真实重叠才使用第二组，共 4 行）。
+- 编辑器布局偏好的键是 `voxsub.editor-layout.v1`：值形如 `{ leftRatio: 0.58, timelineHeight: 208 }`，读取会做容错和边界夹紧，不进入任务草稿或导出数据。时间轴高度范围 192–520 px；每条字幕色块高 28 px，原文/译成对、最多三组显式轨道（共 6 行），空轨不显示。
 
 ## 打包
 
 ```powershell
-npm run dist:nsis  # 输出 release\VoxSub-0.3.0-x64.exe
-npm run dist:dir   # 仅生成 release\win-unpacked
+npm run dist:nsis  # 输出 release\VoxSub-<version>-x64.exe（version 取自 package.json）
+npm run dist:dir   # 仅生成 release/win-unpacked
 ```
 
+- **打包前置资源**：`extraResources` 依赖 `apps/desktop/resources/ffmpeg`（`ffmpeg.exe`、`ffprobe.exe`）和 `apps/desktop/resources/python`（便携 Python、依赖库及 `asr-worker`、`qwen-asr-worker`）。这两个目录被 `.gitignore` 排除，需在本机提前准备，仓库脚本不会从零搭建它们。
+- 改动受跟踪的 `python/asr-worker/transcribe.py`、`python/asr-worker/asr-daemon.py` 或 `python/qwen-asr-worker/transcribe_qwen.py` 后，打包前要把对应文件同步到 `apps/desktop/resources/python`，否则安装包仍带旧 worker。
 - `build/icon.ico` 同时用于 `win.icon`、NSIS `installerIcon`/`uninstallerIcon`/`installerHeaderIcon`；`extraResources` 把 `icon.ico` 与 `scripts/setup-runtime.ps1` 放进安装包，`BrowserWindow` 通过 `resources\icon.ico` 使用新图标。
 - `nsis.oneClick = false`、`allowToChangeInstallationDirectory = true`：用户可自选安装目录。
 - `extraResources` 带 FFmpeg、便携 Python、translator-core；**不带 Ollama 与模型**，由首次使用的运行环境向导按需下载。
@@ -102,19 +104,19 @@ npm run dist:dir   # 仅生成 release\win-unpacked
 | 下载 ASR | 复用 `downloadAsrModel(id)`（faster-whisper worker），落盘到 `VOXSUB_ASR_MODEL_DIR`。 |
 | 安全 | 下载前在向导界面展示 URL 与保存路径并要求勾选确认；不修改系统环境变量；Ollama 便携版不弹安装器、不需要 UAC。 |
 
-可选 Qwen3-ASR 1.7B 仍需额外 Python 环境（`VOXSUB_QWEN_ASR_PYTHON`），安装向导只提供 Faster-Whisper 系列。
+可选 Qwen3-ASR 1.7B 需要额外 Python 环境：开发版默认 `.venv-qwen-asr\Scripts\python.exe`，打包版默认 `resources\qwen-asr\python.exe`；可用 `VOXSUB_QWEN_ASR_PYTHON` 覆盖，worker 用 `VOXSUB_QWEN_ASR_WORKER` 覆盖。模型面板下载权重前会先检查该环境，缺少时直接报错，因此要先安装环境。环境至少需满足 `transcribe_qwen.py` 导入的 `qwen_asr`、PyTorch、`faster-whisper`、`soundfile`、PyAV 等依赖；文本由 Qwen 生成，时间轴仍由 faster-whisper `medium` 生成，因此还需要该权重。安装向导只提供 Faster-Whisper 系列，不创建 Qwen 的 Python 环境；该后端不参与界面自动语言预检、ASR 漏段补偿或常驻预热。
 
 ## 测试与截图
 
 ```powershell
 # 在仓库根目录
-node --test --test-concurrency=1 packages/translator-core/test/*.test.mjs
+npm test --prefix packages/translator-core -- --test-concurrency=1
 ```
 
 - 新增 `runtime-layout.test.mjs`：安装目录/回退/环境变量默认值/输出目录校验。
 - `queue.test.mjs` 新增“输出目录切换到新根后仍可删除任务文件、旧根仍允许”的回归用例。
 - 界面截图走 `VOXSUB_SCREENSHOT=1` + `VOXSUB_SCREENSHOT_PATH`；`VOXSUB_SHOT_CLICK_SELECTOR`（用 `|` 分步点击）、`VOXSUB_SHOT_EVAL` 可打开设置/向导/校准页。截图前用 `VOXSUB_JOBS_DIR` 指向只含仓库测试素材的演示队列（不要把真实任务截图放进公开仓库）。
-- 全量测试默认并发运行时，`asr-session.test.mjs` 的超时用例偶发争抢计时资源而失败；加 `--test-concurrency=1` 时 119/119 通过（相关用例单独运行也通过）。
+- 全量测试默认并发运行时，`asr-session.test.mjs` 的超时用例可能争抢计时资源而偶发失败；README 中的命令加 `--test-concurrency=1` 串行执行（相关用例单独运行也通过）。
 
 ## 其他已知限制
 

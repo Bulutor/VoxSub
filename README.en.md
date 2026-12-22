@@ -6,161 +6,187 @@
 
 **Local speech recognition · Local AI translation · Subtitle calibration · Video & subtitle export**
 
-[简体中文](README.md) · [English](README.en.md)
+[简体中文](README.md) · [English](README.en.md) · [Download latest](https://github.com/Bulutor/VoxSub/releases/latest) · [Subtitle Editor Guide](docs/editor.en.md)
 
 </div>
 
-VoxSub is a Windows desktop subtitle tool: import a video, let it run speech recognition, translation and review, refine the subtitles in a side-by-side editor, then multi-select the outputs you want in “Generate files”: an original-language subtitled video, the translated hard/soft-subtitle video, a bilingual video, the original SRT, the translated SRT and the bilingual SRT. Video, subtitles and model inference all stay on your machine — **your videos are never uploaded**.
+VoxSub is a Windows desktop subtitle tool for creators: import a video, reuse embedded text subtitles or transcribe speech locally, draft and review the translation, refine it in a cue-by-cue editor, then export only the outputs you need. Video, subtitles and model inference stay on your machine — **your videos are never uploaded**.
 
-## Download & install
+- **Local first**: recognition, translation, review and rendering run on your computer, with no telemetry; content leaves your machine only when you manually give an AI chat check package to an external service.
+- **A subtitle editor built for creators**: cue-level editing, live preview, a three-track timeline, resizable panes, independent source/translation styles, per-cue positioning and a complete shortcut reference.
+- **Export what you need**: translated hard/soft-subtitle video, original-language subtitled video, bilingual hard-subtitle video, and original/translated/bilingual SRT.
 
-- **Installer (Windows 10/11 x64)**: [download the latest VoxSub](https://github.com/Bulutor/VoxSub/releases/latest) → `VoxSub-0.3.0-x64.exe`. Run it and choose your installation folder in the wizard.
-- The NSIS installer lets you pick the folder; the new logo is used for the installer, shortcuts and the application window.
-- The installer is not code-signed yet, so Windows SmartScreen may show “Unknown publisher”. Check the download source and choose “Run anyway”.
-- Bundled: FFmpeg, a portable Python runtime, the faster-whisper worker and the translation core. **Ollama, translation models and speech models** are downloaded on demand into the install folder by the in-app wizard (next section).
+## Contents
+
+- [Download and install](#download-and-install)
+- [First run: prepare the runtime](#first-run-prepare-the-runtime)
+- [Quick start](#quick-start)
+- [Main window and options](#main-window-and-options)
+- [Calibrate, edit and export](#calibrate-edit-and-export)
+- [AI chat check](#ai-chat-check)
+- [Settings, folders and runtime](#settings-folders-and-runtime)
+- [Run from source, test and build](#run-from-source-test-and-build)
+- [Privacy, limits and optional backend](#privacy-limits-and-optional-backend)
+
+## Download and install
+
+- **Installer (Windows 10/11 x64)**: go to [GitHub Releases](https://github.com/Bulutor/VoxSub/releases/latest) and download the latest `VoxSub-<version>-x64.exe`. Run it and choose an installation folder in the wizard.
+- The NSIS installer lets you pick the folder and can create a desktop shortcut. **The installer is not code-signed**, so Windows SmartScreen may show “Unknown publisher”. Check the source and the SHA-256 on the release page before running it.
+- Bundled: FFmpeg, portable Python, the Faster-Whisper worker and the subtitle core. **Ollama, translation models and speech-recognition models** are not bundled; the first-run wizard downloads them on demand (next section).
 
 ## First run: prepare the runtime
 
-1. Start VoxSub → click the **gear** at top right → **Settings** → **Open runtime setup wizard**. Clicking the disconnected Ollama status at the top also opens it.
-2. The wizard lists the **download URL**, **destination** and recommendation badge for every missing component. Missing recommended items are selected by default (portable Ollama runtime, Qwen3.5 4B, HY-MT1.5 7B, Faster-Whisper large-v3).
-3. After reviewing, tick “I have reviewed the download URLs and destinations above and agree to start downloading” → click **Start setup**. Keep the window open while downloads run.
-4. Prefer a script? This opens the same wizard directly:
+1. Start VoxSub → click the **gear → Settings → Open runtime setup wizard** at top right. Clicking the disconnected Ollama status also opens the wizard.
+2. The wizard lists the **actual download URL, destination and recommendation badge** for every missing component. It selects missing recommended items by default: portable Ollama runtime, Qwen3.5 4B, HY-MT1.5 7B and Faster-Whisper large-v3.
+3. Review them, tick “I have reviewed the download URLs and destinations above and agree to start downloading”, then click **Start setup**. Keep the window open while downloads run.
+4. You can also run this script from the installation folder to open the same wizard:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File "<install folder>\resources\scripts\setup-runtime.ps1"
    ```
 
-The wizard only configures environment variables **inside the VoxSub process**: `OLLAMA_MODELS`, `VOXSUB_ASR_MODEL_DIR`, `VOXSUB_QWEN_ASR_MODEL_DIR`, `HF_HOME`, and puts `<tools folder>\ollama` in front of `PATH`. **No system environment variables are changed and no administrator rights are needed.** If the install folder is not writable, Settings says so and falls back to the application-data folder for tools and models.
+The wizard sets `OLLAMA_MODELS`, `VOXSUB_ASR_MODEL_DIR`, `VOXSUB_QWEN_ASR_MODEL_DIR`, `HF_HOME` and related variables **inside the VoxSub process only**, and puts `<tools folder>\ollama` in front of the process `PATH`. **No system/user environment variables are changed and no administrator rights are needed.** If the install folder is not writable, Settings says so and tools/models fall back to the application-data folder. ASR weights download from `https://hf-mirror.com` by default and can be redirected with `HF_ENDPOINT`; use the URLs shown in the wizard as the source of truth.
 
 ![Runtime setup wizard](docs/readme/06-setup-zh.png)
 
-**Figure 6 — Runtime setup wizard.** ① current status and selected count; ② portable Ollama runtime (URL, destination, status); ③ translation models, each with its URL, destination and ready state.
+**Figure 6 — Runtime setup wizard.** ① current status and number selected; ② portable Ollama runtime; ③ translation models with URL, destination and ready state.
 
 ![Confirm downloads and start setup](docs/readme/07-setup-confirm-zh.png)
 
-**Figure 7 — Lower part of the wizard.** ④ speech models: missing ones are selectable, `large-v3` is the default; ⑤ app-scoped environment variables (apply automatically, only to VoxSub and its child processes); ⑥ confirmation checkbox → **Start setup**.
+**Figure 7 — Lower part of the wizard.** ④ speech models, with `large-v3` selected by default; ⑤ environment variables scoped to VoxSub and its child processes; ⑥ review checkbox and **Start setup**.
 
 ## Quick start
 
-1. **Import a video**: drag and drop, or click “Choose file”. MP4 / MKV / MOV / AVI / WebM are supported.
-2. **Choose options**: source/target language, a duration preset or individual models. For a quick first run, pick a duration preset.
-3. **Start job**: jobs run one at a time; after speech recognition and translation the job enters **Ready to calibrate**.
-4. **Calibrate subtitles**: click “Calibrate subtitles” to open the editor. Edit translations/timings, and optionally use “Unify glossary” or “AI chat check”. “Generate directly” skips manual editing.
-5. **Generate files**: click “Generate files” and tick the outputs you want in the multi-select dialog (by default only the translated video is checked; config and manifest are always generated). Then click “Open folder” on the job card.
+1. **Import a video**: drag it in or click **Choose file**. Supported formats: `MP4 / MKV / MOV / AVI / WebM / M4V / TS`.
+2. **Choose options**: source/target language, a duration preset and the models you want. For a quick first run, apply a duration preset.
+3. **Start the job**: jobs run one at a time. A usable text subtitle track is extracted; otherwise the selected ASR runs. When recognition, draft and review finish, the job is **Ready to calibrate**.
+4. **Calibrate subtitles**: click **Calibrate subtitles** to edit cues, preview the result and adjust styles or timing. **Generate directly** skips manual editing.
+5. **Generate files**: click **Generate files** in the editor and tick the outputs you need (by default only the translated video; config and manifest are always generated). Click **Open folder** on the task card when done.
+
+> **Deleting a job deletes its whole task folder**, including `work/`, `export/`, drafts, generated videos/SRTs and any files you put there yourself. This cannot be undone; the original imported video lives outside the task folder. To stop a running job, use **Cancel**, not **Delete**.
 
 ![Main window (top)](docs/readme/01-main-top-zh.png)
 
-**Figure 1 — Main window.** ① Ollama status, current output folder, UI language (简体中文/English/ไทย) and Settings; ② duration presets; ③ source / target language; ④ draft / review / speech-recognition model buttons; ⑤ performance & preheat; ⑥ glossary; ⑦ review mode / subtitle mode; ⑧ job queue — “Calibrate subtitles” / “Generate directly” for jobs ready to calibrate, and artifacts / “Calibrate again” for finished jobs.
+**Figure 1 — Main window (earlier UI screenshot).** ① Ollama status, output folder, UI language (简体中文 / English / ไทย) and Settings; ② duration presets; ③ source/target language; ④ draft/review/speech models; ⑤ performance & preheat; ⑥ glossary; ⑦ review mode/subtitle mode; ⑧ job queue. The current version also has a **Shortcuts** button beside the guide link.
 
 ![Main window (bottom)](docs/readme/02-main-options-zh.png)
 
-**Figure 2 — Lower main-window options.** ⑨ encoder / subtitle style; ⑩ ASR device; ⑪ ASR gap fill; ⑫ Start job. (The old “Extra bilingual subtitles” checkbox in this screenshot has moved into the editor's multi-select Generate dialog.)
+**Figure 2 — Lower main-window options (earlier UI screenshot).** ⑨ encoder/subtitle style; ⑩ ASR device; ⑪ ASR gap fill; ⑫ Start job. The old “Extra bilingual subtitles” checkbox has moved into the editor's **Generate files** dialog.
 
-## Options reference
+## Main window and options
 
 | Control | What it does / recommendation |
 |---|---|
-| Duration preset (Fig. 1 ②) | Under 1 min / 1–5 / 5–10 / 10–30 / 30+ minutes. Applies a quality-first preset (Qwen3.5 4B draft, quality-spot-check review with the automatic review model, best downloaded ASR, hard subtitles, automatic encoder, landscape style, automatic ASR device). Quality is never downgraded for short videos; you can still change every option afterwards. |
-| Source / target language (Fig. 1 ③) | Auto / Chinese / Thai / Japanese / Korean / English. With “Auto”, the first 30 seconds are language-checked before starting; if the detected language equals the target, the job is blocked. |
-| Draft model (Fig. 1 ④) | Default **Qwen3.5 4B**. Click the model button to switch among installed Ollama models and see tag, size, notes and model folder. |
-| Review model (Fig. 1 ④) | Default **Auto**: once the source language is known, **HY-MT1.5 7B** is used for every supported language pair. You can pick another installed model explicitly. |
-| Speech model (Fig. 1 ④) | Default **large-v3**; small (fast) and medium are also available. Only needed when the video has no subtitle track. Qwen3-ASR 1.7B is an optional extra backend that needs a separate Python environment and is not installed by the default wizard. |
-| Review mode (Fig. 1 ⑦) | **Quality spot check (recommended)**: every flagged or high-risk cue is reviewed plus a ~15% stratified random sample; **All candidates**: review everything (slower); **Off**: fastest. A review candidate replaces the draft only when it passes validation and adds no new flags. |
-| Subtitle mode (Fig. 1 ⑦) | **Hard**: burn translated subtitles into the picture (`02_translated_hardsub.mp4`); **Soft**: mux a subtitle track into `02_translated_softsub.mkv` that players can switch off. |
-| Encoder (Fig. 2 ⑨) | **Auto** (GPU first) / CPU / GPU. Auto tries GPU, then falls back to libx264. |
-| Subtitle style (Fig. 2 ⑨) | Landscape / vertical / movie presets; font size, margins and font family are matched to the target language. |
-| ASR device (Fig. 2 ⑩) | Auto (recommended) / CPU / CUDA. Release ASR VRAM from “Performance & preheat” when memory is tight. |
-| Output selection | Click “Generate files” in the editor to multi-select: original-language subtitled video, translated video, the new `06_bilingual_hardsub.mp4` bilingual video, original SRT, translated SRT and bilingual SRT. Only the translated video is checked by default. `00_翻译配置.md` and `manifest.json` are always generated. The bilingual SRT includes every cue in the calibrated draft, including added and edited cues. |
-| ASR gap fill (Fig. 2 ⑪) | On by default. Uses VAD to find “speech but no subtitle” gaps (≥2 s each) and re-transcribes them. Better coverage, slightly slower. |
-| Glossary (Fig. 1 ⑥) | One `source term=translation` per line (`=>` also works). It is included in draft/review prompts and AI chat check files so the same term is translated consistently. |
-| Performance & preheat (Fig. 1 ⑤) | Shows whether draft/review/speech models are loaded; actions: “Warm current task”, “Load ASR”, “Release ASR VRAM”, “Refresh status”. Ollama keep-alive defaults to 2 h (4 h, 8 h or forever also available). “On demand” only loads models this task needs. On 8 GB VRAM two translation models usually cannot stay resident together; the task loads them sequentially — this is a hardware limit. |
+| Duration presets | Under 1 min / 1–5 / 5–10 / 10–30 / 30+ minutes. Every preset applies the same quality-first setup: Qwen3.5 4B draft, quality-spot-check review with the automatic reviewer, the best downloaded ASR, hard subtitles, auto encoder, landscape style and auto ASR device. You can still change each option afterwards. |
+| Source / target language | Auto / Chinese / Thai / Japanese / Korean / English. Auto source runs an audio language preflight on the first 30 seconds (it blocks early only when confidence ≥0.8) and checks again against the actual subtitle/ASR result. With an **embedded text subtitle**, detection uses the writing script, so Japanese written only in kanji can be taken for Chinese — select the source language manually. |
+| Draft model | **Qwen3.5 4B** by default. The model button lists installed Ollama models with tag, size and notes, and lets you switch. |
+| Review model | **Auto** by default: once the source language is known, supported pairs use **HY-MT1.5 7B**; pick another installed model if you prefer, or turn review off. |
+| Speech model | **large-v3** by default; small (fast) and medium (balanced) are also available. Only **text subtitle tracks** (such as SRT/ASS/WebVTT/mov_text) are reused; bitmap subtitles such as PGS fall back to ASR. VoxSub picks one usable text track automatically and has no track picker. Qwen3-ASR 1.7B is an optional extra backend; see [Optional backend](#privacy-limits-and-optional-backend). |
+| Review mode | **Quality spot check (recommended)**: every flagged or high-risk cue is reviewed plus a reproducible ~15% time-stratified random sample; **All candidates** is slower; **Off** is fastest. |
+| Subtitle mode | **Hard**: burn the translation into the picture (`02_translated_hardsub.mp4`); **Soft**: mux a switchable subtitle track (`02_translated_softsub.mkv`). |
+| Encoder | **Auto / GPU**: try hardware encoding first and fall back to libx264 on failure; **CPU**: force software encoding. |
+| Subtitle style | Landscape / vertical / movie presets with starting fonts, sizes and margins matched to the target language. Refine source and translation slots separately in the editor. |
+| ASR device | Auto (recommended) / CPU / CUDA. Release ASR VRAM from “Performance & preheat” when memory is tight. |
+| ASR gap fill | On by default for Faster-Whisper jobs: VAD finds speech not covered by subtitles (missing gaps ≥2 seconds) and re-transcribes only those regions. Better coverage, slightly slower. |
+| Glossary | One `source term=translation` per line (`=>` also works). Terms enter draft and review prompts and AI chat check packages generated afterwards. |
+| Performance & preheat | Shows whether draft/review/speech models are loaded; warm the current task, load ASR, release ASR VRAM or refresh status. Ollama keep-alive defaults to 2 h, with 4 h, 8 h or forever available. |
+
+**How does review change the draft?** A review candidate replaces the draft only when it passes validation, **removes existing flags and adds no flags**. Other differences keep the draft and, when the rewrite is substantially different, mark it for human review. For unflagged but substantially rewritten candidates, enabled review also runs a semantic judge with the current batch-JSON draft model by default: `candidate_ok` clears only the conflict flag without rewriting the translation, while `candidate_bad` / `uncertain` keep the human-review flag. Review therefore adds one or more inference passes; an 8 GB GPU usually cannot keep Qwen3.5 4B and HY-MT1.5 7B resident together, so the job swaps models in stages.
 
 ![Model picker](docs/readme/08-models-zh.png)
 
-**Figure 8 — Model picker.** ① Draft / Review / Speech tabs; ② model cards with recommended/current badges, tag and size, strengths/applicability/not-recommended notes — click a card to select it; ③ actual model-store folder and “Open folder”.
+**Figure 8 — Model picker.** ① Draft / Review / Speech tabs; ② model cards with recommended/current badges, tag, size and notes — click a card to switch; ③ actual model-store folder and **Open folder**.
 
-## Subtitle calibration & export
+## Calibrate, edit and export
 
-When a job is “Ready to calibrate”, click **Calibrate subtitles** (Fig. 1 ⑧). Edits are saved automatically. Clicking “Generate files” opens a product multi-select dialog: `00_翻译配置.md` and `manifest.json` are fixed checked metadata rows (always generated); among the other products only the translated video is checked by default and you can multi-select the rest. Only selected products are generated, and old VoxSub-generated products that are not selected this time are removed; unrelated files in the folder are kept. The task-card “Generate directly” action shows no dialog and uses the same default (translated video + metadata).
+When a job is **Ready to calibrate**, click **Calibrate subtitles**. Edits save automatically. Clicking **Generate files** rebuilds every video and SRT from the calibrated `work/translation.json`; pending edits are saved first. For full timeline, shortcut, style and per-cue position details, see the **[Subtitle Editor Guide](docs/editor.en.md)**.
 
-Each new task folder under the output root is named **local task-creation time + original upload filename without its extension**, for example `20261222-135012-被困在失去她的那一天…_哔哩哔哩_bilibili`. Only characters Windows forbids in a name are replaced, trailing dots/spaces are removed, same-second duplicate names get `-2`, `-3`, and very long titles keep their first 80 characters. The task still keeps a fixed `export` subfolder for its outputs. **Recalibrating or clicking “Generate files” again always refreshes that task's own `export`**: same-name products are replaced, old VoxSub products that are no longer selected are removed, unrelated files are kept, and a failed export leaves the previous version intact. Existing tasks keep their old folder names and paths; they are never renamed or moved automatically.
+![Subtitle editor](docs/readme/03-editor-zh.png)
 
-![Subtitle calibration](docs/readme/03-editor-zh.png)
+**Figure 3 — Subtitle editor (earlier UI screenshot).** ① top actions: Back, Unify glossary, AI chat check, Generate files; ② filters and cue editing; ③ original video preview with live subtitle styling; ④ subtitle timeline; ⑤ **Style / Position** inspector; ⑥ dividers resize the panes.
 
-**Figure 3 — Subtitle editor.** ① Top actions: back, **Unify glossary**, **AI chat check**, Generate files; ② quick filters: All / Needs work / Empty / Edited; ③ per-cue editing: timing, source text, translation and per-cue split/merge/delete actions. Source and translation are editable; timings can be typed. ④ Original video preview with live translation styling and custom playback controls; ⑤ timeline: click to seek, drag blocks or both edge handles to change start/end; ⑥ right-side **Subtitle style / Position** inspector. Thin dividers with grab handles between the columns and above the timeline resize all three areas.
+- **Editing and filters**: edit source text, translation, start/end timecodes; filter by **All / Needs work / Empty / Edited**; split, merge, insert or delete. Merge applies only to the next cue on the same track; splitting keeps the original track.
+- **Preview and playback**: `Space` play/pause, `← / →` rewind/forward by the control-bar step (1s / 5s / 10s, default 5s). Seven speed choices from 0.5X to 2X are remembered for the current editing session only. Text fields, sliders, dialogs and similar controls keep their native keyboard behaviour.
+- **Source / translation styles**: switch between two slots in the inspector and set font, size, bold/italic/underline, colour, letter spacing and eight presets independently. With “Show source above translation” on, the source subtitle sits about 11% of the frame height above the translation by default; turning it off removes it from the preview and hard-subtitle video while preserving its saved style.
+- **Per-cue positions**: each cue stores separate X/Y for source and translation. On the **Position** tab, drag the subtitle, nudge with arrows (`Shift` = 5%), snap to the 3×3 guide, bottom-center, reset or type percentages. **Apply to all cues** copies only the active slot's X/Y and also makes it the default for new cues; typography stays global. Position and layer affect the preview and hard-subtitle videos (including bilingual), not the original-language track, SRTs or soft subtitles.
+- **Three-track timeline**: drag a bar or either edge to change its times; gaps are allowed and the minimum is 100 ms. Same-track overlap is forbidden while different tracks may overlap. Right-click **Raise / Lower** moves a cue among three tracks; empty tracks are hidden and higher tracks render above lower ones in previews and hard subtitles. Drag the dividers to resize panes and the timeline (192–520 px); arrow keys nudge and double-click resets. Layout persists across restarts.
+- **Playhead and shortcuts**: `J` or double-click the handle pins/unpins the line, `K` centers once, `G` toggles center-follow; `Ctrl` / `Shift` / `Alt` combinations move timeline cues, change an edge or align to the playhead. See the [editor guide](docs/editor.en.md#shortcuts-and-playhead) or the in-app **Shortcuts** dialog for every binding.
 
-![Resizable editor panes](docs/readme/09-editor-resizable-zh.png)
+![Three track pairs and resizable timeline](docs/readme/09-editor-resizable-zh.png)
 
-**Figure 9 — Resizable panes and the timeline (earlier four-row example).** This early screenshot raises the timeline to 300 px and shows two group pairs; the current version supports up to three explicit track pairs and a 520 px maximum. Dividers support dragging, arrow-key nudges and double-click reset.
+**Figure 9 — Three explicit track pairs (test-fixture demonstration).** Raising the timeline to 520 px shows all three source/translation pairs together with the thumbnail strip; empty tracks are hidden.
 
-- **Subtitle timeline**: keep direct timecode entry and block dragging; dragging changes only the current cue and allows gaps before and after it. Time overlap is forbidden only **within the same track**: timecode input, dragging, Ctrl/Shift/Alt nudges and playhead alignment treat only same-track cues as collision neighbours, while different tracks may overlap freely. Dragging still snaps to the playhead, whole seconds and any track's edges; placement clamps only against same-track neighbours, and the 100 ms minimum duration is unchanged. The timeline gap readout also counts same-track neighbours only. A newly inserted cue inherits the anchor cue's track and ends no later than the next cue on that track; when that track has less than 100 ms of room, VoxSub tries the other available tracks in order and refuses to insert only if all three have no room. With a timeline cue focused, plain ←/→ (no modifiers) still seek the video back/forward by the selected control-bar step; Ctrl+←/→ moves the whole cue 100 ms, Shift+←/→ trims the end and Alt+←/→ trims the start. Ctrl+Shift+←/→ aligns its start to the playhead and Ctrl+Alt+←/→ aligns its end. ← only moves toward a playhead on the left and → toward one on the right, and both bars of the source/translation pair change together. A move that would leave less than 100 ms or overlap a same-track cue is rejected with the same-track validation notice. Without pinning, clicking a timeline cue selects it and seeks the playhead to that cue's start. Press J (editor-wide, except text fields, selects, dialogs and the open speed menu) or double-click the white handle on top of the playhead to pin or release the playhead. While pinned, clicking a cue bar only selects/focuses it and leaves the playhead where it is; the handle and line turn cyan and the hover hint explains how to release it. Ruler/track clicks, dragging the playhead handle, the progress slider, arrow-key seeking and playback still move the playhead and keep it pinned at the new position. The pin lasts only for the current editor session. The toolbar shows the selected cue's gaps. Legacy drafts that already contain overlapping cues are not silently moved. After deleting the selected cue, selection moves to whichever surviving boundary is closer to the current playhead — the previous cue's end or the next cue's start (ties prefer the next cue) — and the playhead lands on that boundary instead of jumping back to the first cue; deleting an unselected cue keeps the current selection and playhead. Press K once to scroll the timeline so the current playhead line is horizontally centered in the timeline viewport (time and playback state do not change; near the start/end it scrolls as far as possible). Press G (or click “G Center follow” in the timeline bar) to toggle continuous center-follow: playback and playhead moves keep the line centered. Right-clicking a timeline cue shows “Raise layer” / “Lower layer”: the whole cue (source + translation pair) cycles through three explicit tracks — layers 0(bottom)→1→2→0 on Raise and 0→2→1→0 on Lower — without changing timing. If the next track in the cycle already has a cue at that time, the move skips to the next free track; if all three tracks conflict it keeps the original track and shows a notice. All cues overlapping at a time are rendered; a higher layer draws above lower ones in the preview, hard-subtitle video and bilingual video (ASS layers 0/1/2). Empty tracks are hidden. On first reading an old draft, overlapping cues are spread across tracks 0/1/2 automatically (non-overlapping cues stay on bottom track 0); afterwards the track is fixed and can be changed by right-click. Existing same-track overlaps from older drafts are not rewritten automatically; move them to another track or adjust the timing to resolve them.
-- **Playback shortcuts & speed**: with the editor open, Space toggles play/pause and ←/→ rewind or fast-forward by the step selected in the control bar (1s / 5s / 10s, default 5s). The video and timeline playhead move together, playback state is preserved while seeking, and seeks clamp at the start/end. While playing, the playhead line and preview follow the display refresh rate through `requestAnimationFrame` (about 60 fps on a 60 Hz display and higher on high-refresh displays; this test environment's rAF cap is 240 Hz); `timeupdate` still handles paused seeks. The playhead now moves with `translate3d`/`will-change` to reduce layout work. The speed menu opens above its trigger with seven options: 0.5X / 0.75X / 1X / 1.25X / 1.5X / 1.75X / 2X; it is remembered for the current editing session only. Space/arrows yield to subtitle text fields, input/select controls, progress/zoom sliders, the playhead slider itself (which keeps its original 100 ms arrow nudge), pane dividers, the open speed menu and dialogs; a focused timeline cue bar still lets plain arrows seek the video by the selected control-bar step. Zooming the timeline ruler adds finer minor ticks between labelled ticks according to the available pixel spacing.
-- **Shortcut table**: both the main header (immediately after the Guide link) and the editor top-left next to “Back” have a Shortcuts button. Clicking opens a centered dark two-column modal with Playback / Timeline / Position groups listing all 16 keyboard and mouse actions as keycaps. Escape, clicking the backdrop or the × closes it; on narrow screens it collapses to one column and scrolls, keeping the editor's dark surface, cyan accent, rounding and type scale.
-- **Subtitle style (Source / Translation slots)**: pick the Translation or Source slot in the right panel. Turning on “Show source above translation” enables an independent set of typography controls for the source subtitle — font, size, bold/italic/underline, colour, letter spacing and eight presets — with live preview and autosave into the task draft. The source slot starts centred above the translation, 11% of the frame height higher; switching it on again re-anchors it, while turning it off preserves the saved source styling. The top-left source badge remains. With the toggle off, the source subtitle neither appears in the preview nor is burned into the hard-subtitle video.
-- **Per-cue subtitle position**: each cue stores independent X/Y for both the source and translation slots. The Position tab previews only the currently selected cue; drag or nudge with the arrow keys (Shift = 5%), use 3×3 snapping, bottom-center, reset or the X/Y fields — every position edit changes only this cue's active slot and leaves other cues untouched. Newly inserted cues use the global default position, not the previous cue's custom position; turning “Show source above translation” on again re-anchors each cue's source slot about 11% above its own translation. “Apply to all cues” copies only the active slot (translation or source) of the current cue to every cue in this video and also makes that X/Y the global default for new cues. Typography and presets remain global. Per-cue positions and layers apply to the editor preview and hard-subtitle videos including the new bilingual video; the original-language track, SRT and soft subtitles stay unchanged. Soft-subtitle jobs show a notice that these settings are not written to the soft track.
-- **Resizable panes**: drag the divider between the left list and the preview to change their widths, or drag the divider above the timeline to change its height. The active divider glows cyan; it is keyboard-focusable, arrow keys move it by 16 px (Shift = 48 px), and double-click restores the default. Minimums are 480 px for the list, 380 px for the preview/style column, 192 px for the timeline (default 208 px, maximum 520 px), and 250 px for the main workspace; the effective sizes clamp automatically when the window, error banner or notice bar changes. A narrow list hides the toolbar hint and tightens its columns; both panels scroll vertically and the timeline scrolls horizontally/vertically as needed. The preference is stored globally in `localStorage` (`voxsub.editor-layout.v1`), persists across tasks and restarts, and is never written into task drafts.
-- **Three track pairs and compact bars**: each cue still draws a source/translation pair, but each bar has a fixed 28 px height (5 px row gap, 10 px group gap) and never stretches with the pane. Each cue has a fixed track value 0/1/2 (bottom/middle/top); the timeline renders only non-empty tracks ordered 2→1→0 and hides empty tracks. On first reading an old draft, overlapping cues are spread across available tracks automatically (non-overlapping cues stay on bottom track 0); afterwards right-click Raise/Lower cycles through the three tracks. The default 208 px height shows the bottom pair; dragging the divider up to about 360 px or more fits all three track pairs (six bars) and the video thumbnail strip without vertical scrolling, with a 520 px maximum. Same-time overlapping cues can serve as on-image text translation bars without adding a new subtitle type: the same track cannot occupy the same time, while different tracks can overlap freely.
-- Insert, split, merge and delete cues, or type a timecode directly. Merge only targets the next cue on the same track (the button is disabled when none exists); splitting keeps both halves on the original track.
-- **Unify glossary**: scans subtitles with `source term=unified translation`, previews old → unified phrasing, and writes back only after you confirm. The glossary is saved into the task and included in AI chat check files/prompts. Cues it cannot rewrite automatically appear as “Needs unification” for manual editing or AI chat checking.
-- Click **Generate files** when done.
+![Shortcut dialog](docs/readme/10-shortcuts-zh.png)
 
-Clicking “Generate files” in the editor opens the product multi-select dialog. `00_翻译配置.md` and `manifest.json` are fixed, always-generated metadata rows. Among the selectable products only the translated video is checked by default; multi-select any others as needed — at least one product must be chosen to generate. Only the selected products are written, and old VoxSub-generated products that are not selected this time are cleaned from the export folder (unrelated files are kept). The task-card “Generate directly” action has no dialog and uses the default: translated video plus metadata only.
+**Figure 10 — Shortcut dialog.** Open it from the main header or beside Back in the editor; three groups (Playback, Timeline, Position) cover 16 key/mouse actions.
+
+- **Unify glossary**: scan subtitles against the glossary, preview “old translation → unified translation”, and write back only after confirming. Entries that cannot be rewritten automatically appear as “Needs unification”. Applying unified translations or saving the glossary marks an existing AI chat check package stale; regenerate it before importing again so it includes the new translations/terms.
+
+### Generate files
+
+Clicking **Generate files** in the editor opens a multi-select dialog. `00_翻译配置.md` and `manifest.json` are fixed-checked and always generated; at least one other product must be selected. **Only the translated video is checked by default**; **Generate directly** on a task card skips the dialog and uses that same default. Only selected outputs are written: old VoxSub-generated products that are no longer selected are removed, while other files in the folder are kept.
 
 | File | Content |
 |---|---|
-| `00_翻译配置.md` | Always generated: models, review settings, parameters and calibration statistics for this run |
-| `manifest.json` | Always generated: product list, parameters and calibration metadata for this run |
-| `01_original_with_subs.*` | Selectable, unchecked by default: original-language subtitled video (soft subtitles) |
-| `02_translated_hardsub.mp4` or `02_translated_softsub.mkv` | Selectable, checked by default: translated hard-subtitle / soft-subtitle video (per the task's subtitle mode) |
-| `06_bilingual_hardsub.mp4` | Selectable, unchecked by default: bilingual video. Keeps the original audio and always burns source and translation hard subtitles together, using both slots' styles and per-cue positions; independent of the “Show source above translation” toggle |
-| `03_original.srt` / `04_translated.srt` | Selectable, unchecked by default: original-language / translated SRT |
-| `05_bilingual.srt` | Selectable, unchecked by default: bilingual SRT with source + translation lines, regenerated from every calibrated cue including added, edited and overlapping cues |
+| `00_翻译配置.md` | Always generated: models, review policy, options, timings and calibration statistics |
+| `manifest.json` | Always generated: artifact list, options, input/output paths and calibration metadata |
+| `01_original_with_subs.*` | Selectable, unchecked by default: original-language video with soft subtitles |
+| `02_translated_hardsub.mp4` / `02_translated_softsub.mkv` | Selectable, checked by default: the translated video in the job's chosen hard/soft subtitle mode |
+| `06_bilingual_hardsub.mp4` | Selectable, unchecked by default: bilingual hard-subtitle video that keeps the original audio and **always** burns both source and translation with both slots' styles and per-cue positions, regardless of the “Show source above translation” toggle |
+| `04_translated.srt` | Selectable, unchecked by default: translated SRT |
+| `03_original.srt` | Selectable, unchecked by default: original-language SRT generated from the calibrated source column |
+| `05_bilingual.srt` | Selectable, unchecked by default: source + translation bilingual SRT regenerated from every calibrated cue, including added, edited and overlapping cues |
 
-## AI chat check workflow
+![Generate files dialog](docs/readme/11-export-dialog-zh.png)
 
-This is an optional **manual review** loop: VoxSub never connects to or uploads to an external AI chat. It prepares the check file and validates/applies the revision you bring back.
+**Figure 11 — Generate files dialog.** Metadata is fixed-checked; the example uses the default selection, generating only the translated hard-subtitle video.
+
+- **Task-folder naming**: each new task folder under the output root is named `YYYYMMDD-HHMMSS-original-filename-without-extension`; for example `demo.mp4` created at 2026-12-22 13:50:12 gives `20261222-135012-demo`. Only characters Windows forbids are replaced, trailing dots/spaces are removed, same-second duplicates get `-2`, `-3`, and the title is capped at 80 characters. Existing tasks keep their old folder names and paths; nothing is renamed or moved automatically.
+- **Export protection**: every export first builds all selected products in a sibling staging folder and then swaps the whole folder into that task's `export`, so a half-finished export is never published. If the old `export` cannot be replaced (for example, a player holds a file open), the old export is kept and the error reports where the complete staged result is stored.
+
+## AI chat check
+
+This optional **manual review** workflow never connects to or automatically uploads to an external AI chat. VoxSub prepares the package and validates/applies the revision you bring back.
 
 ![AI chat check](docs/readme/04-ai-chat-zh.png)
 
-**Figure 4 — AI chat check.** ① prepare the check file and copy the prompt; ② import or paste the bilingual SRT returned by AI chat — VoxSub validates the diff before writing anything back.
+**Figure 4 — AI chat check.** ① prepare the package and copy the prompt; ② import or paste the bilingual SRT returned by AI chat, inspect the diff and apply.
 
-1. **Prepare the check file** (Fig. 4 ①): in the subtitle editor click “AI chat check” → “Generate bilingual SRT + check TXT”. Files are written to the job's `work/ai-chat-review/`; the final `export/` is not created yet.
-2. **Hand it to AI chat manually**: click “Copy prompt for AI chat”, open your preferred AI chat, upload `ai-chat-review.txt`, paste the prompt and ask for a **complete bilingual SRT**. The prompt includes the glossary. Cue count, order, timecodes and source text must remain unchanged.
-3. **Bring the revision back** (Fig. 4 ②): click “Import revised SRT file” or “Paste SRT returned by AI chat”. VoxSub validates **cue count, order, timecodes and source text**; only translations may change. Any error blocks the import and lists every problem while leaving current subtitles untouched. A red correction prompt can be copied next to the errors so AI chat can fix everything in one pass. After validation, the diff preview lets you tick individual suggestions; only “Apply” writes them into the draft.
-4. **Stale checks**: editing subtitles after preparing the check file marks it stale; regenerate before importing again. Final videos/SRTs are always rendered by VoxSub from the calibrated draft — the AI-returned SRT is never copied straight to the export.
+1. **Prepare the package**: in the editor click **AI chat check → Generate bilingual SRT + check TXT**. Files are written only to the task's `work/ai-chat-review/`; `export/` is not written or cleared. The `export` directory may already exist from job preparation, but products are produced only by export.
+2. **Hand it to AI chat manually**: click **Copy prompt for AI chat**, open your preferred AI chat, upload `ai-chat-review.txt` and paste the prompt. Ask it to return a complete bilingual SRT. The prompt includes the current glossary; cue count, order, timecodes and source text must stay unchanged.
+3. **Bring the revision back**: click **Import revised SRT file** or paste the returned SRT. VoxSub validates cue count, order, timecodes and source text, allowing only translations to change. Any error blocks the import and lists every problem while leaving subtitles untouched; copy the red correction prompt to fix them in one pass. After validation, tick individual changes in the diff and click **Apply**.
+4. **Stale checks**: after editing subtitles, applying unified translations or saving the glossary, an existing check package is stale and must be regenerated before another import. Final videos and SRTs are always rendered by VoxSub from the calibrated draft, never copied straight from the AI-returned SRT.
 
-## Settings: output folder & runtime
+## Settings, folders and runtime
 
 Click the **gear** at top right.
 
-![Settings](docs/readme/05-settings-zh.png)
+![Settings (earlier UI screenshot)](docs/readme/05-settings-zh.png)
 
-**Figure 5 — Settings.** ① Output folder: default/custom badge, current path, Change folder, Restore default, Open folder; ② Tools & models: install folder, tools folder, models folder, Ollama models, speech models, and the button that opens the runtime setup wizard.
+**Figure 5 — Settings (earlier UI screenshot; the footer shows an old version number).** ① output location: default/custom badge, current path, Change folder, Restore default, Open folder; ② effective tool/model folders and the runtime-setup button.
 
-- **Change folder** immediately saves the new output folder. New jobs and exports go there; **existing jobs keep their original folder and remain viewable/editable/exportable**.
+- **Change folder** saves immediately. New jobs and exports go to the new folder; **existing jobs keep their original paths** and remain viewable, editable and exportable. Missing folders are created; a path that is not a folder or is not writable is rejected with a message.
 - Default output folder: `<install folder>\output` for packaged builds; `<project>\.voxsub-data\output` for development. The current path is always shown in the top bar and Settings.
-- Missing folders are created automatically; a path that is not a folder or is not writable is rejected with a message.
-- **Tools & models** normally live in `tools\` and `models\` under the install folder. If an environment variable of the same name already exists (for example, you set `OLLAMA_MODELS` yourself), VoxSub keeps using it. Settings and the wizard always show the **effective** paths.
-- If the install folder is not writable, app-data folders are used instead and Settings shows a notice.
+- Tools and models normally live in `<install folder>\tools` and `<install folder>\models`. If the process already defines a variable of the same name (for example, your own `OLLAMA_MODELS`), VoxSub keeps using it; Settings and the wizard display the effective paths. If the install folder is not writable, VoxSub falls back to the application-data folder and says so.
 
 ```text
 <install folder>\
 ├─ VoxSub.exe
-├─ tools\ollama\                    portable Ollama runtime
+├─ tools\ollama\                     portable Ollama runtime
 ├─ models\
-│  ├─ ollama\                       OLLAMA_MODELS (translation models)
-│  ├─ faster-whisper\               VOXSUB_ASR_MODEL_DIR
-│  ├─ qwen3-asr-1.7b\               VOXSUB_QWEN_ASR_MODEL_DIR (optional)
-│  └─ hf-cache\                     HF_HOME
-├─ output\                          default output folder (change in Settings)
+│  ├─ ollama\                        OLLAMA_MODELS (translation models)
+│  ├─ faster-whisper\                VOXSUB_ASR_MODEL_DIR
+│  ├─ qwen3-asr-1.7b\                VOXSUB_QWEN_ASR_MODEL_DIR (optional)
+│  └─ hf-cache\                      HF_HOME
+├─ output\                           default output folder (change in Settings)
 └─ resources\
    ├─ ffmpeg\  python\  translator-core\
    └─ scripts\setup-runtime.ps1
 ```
 
-## Run from source & build
+## Run from source, test and build
 
-Requires Windows, Node.js 20+ and npm. Runtime setup/models still work through the wizard (or point `VOXSUB_*` variables at existing folders).
+Requires Windows, **Node.js 22.12+** (some build dependencies in the lockfile require `>=22.12.0`) and npm. Development also needs FFmpeg and an ASR Python environment; installer users do not.
 
 ```powershell
 git clone https://github.com/Bulutor/VoxSub.git
@@ -171,27 +197,38 @@ npm start          # launch Electron with the production bundle
 # or npm run dev   # Vite + Electron development mode
 ```
 
+- **FFmpeg**: put `ffmpeg.exe` and `ffprobe.exe` on `PATH`, or set `FFMPEG_PATH` and `FFPROBE_PATH`. Desktop thumbnails also look in `apps\desktop\resources\ffmpeg\`.
+- **Faster-Whisper**: follow the [ASR worker notes](python/asr-worker/README.md) to create `.venv-asr` and install its requirements; alternatively set `VOXSUB_ASR_PYTHON` and `VOXSUB_ASR_WORKER` to an existing environment/entry point. The in-app wizard downloads weights but does not install Python packages.
+
 ```powershell
-# Build the NSIS installer: apps\desktop\release\VoxSub-0.3.0-x64.exe
-cd VoxSub\apps\desktop
+# Continuing from apps\desktop: go back to the repository root for core tests
+cd ..\..
+npm test --prefix packages/translator-core -- --test-concurrency=1
+
+# Return to the desktop package and build the NSIS installer
+cd apps\desktop
 npm run dist:nsis
-
-# Core tests
-cd VoxSub
-node --test --test-concurrency=1 packages/translator-core/test/*.test.mjs
-
-# Rebuild the app icon (requires Pillow)
-python apps\desktop\scripts\make-icon.py
+# Output: apps\desktop\release\VoxSub-<version>-x64.exe (version comes from package.json)
 ```
 
-Developer notes: [apps/desktop/README.md](apps/desktop/README.md); translation core: [packages/translator-core/README.md](packages/translator-core/README.md).
+Packaging adds `apps\desktop\resources\{ffmpeg,python}`, the translation core and the runtime helper to the installer. `resources\ffmpeg` and portable Python (including the synced `asr-worker` and `qwen-asr-worker` scripts) are **local, untracked build resources** that must be prepared in advance; the repository scripts do not build the portable Python environment from scratch. `npm run build` only builds the renderer; `npm run dist:dir` only creates the unpacked directory.
 
-## Privacy, limits & FAQ
+Developer notes: [desktop development guide](apps/desktop/README.md); translation/review pipeline: [translator core](packages/translator-core/README.md); editor usage: [Subtitle Editor Guide](docs/editor.en.md).
 
-- **Local processing**: video, subtitles and model inference stay on your machine. VoxSub has no telemetry and never uploads content automatically; only when you manually hand a check file to an external AI chat does data leave your computer.
-- **Consent before download**: the in-app wizard shows every URL and destination before any download starts; nothing is fetched until you tick the confirmation.
-- **First download is large**: the portable Ollama runtime is ~1.8 GB, and models range from several GB to well over ten GB. Plan disk space and keep a network connection available.
-- **VRAM**: an 8 GB GPU usually cannot hold Qwen3.5 4B and HY-MT1.5 7B together; VoxSub loads them sequentially. Check status, warm the current task or release ASR VRAM in “Performance & preheat”.
-- **GPU encoding**: “Auto” tries GPU first and falls back to CPU (libx264) when unavailable.
-- **Optional Qwen3-ASR** needs a separate Python environment and is not included by default; Faster-Whisper is enough for normal use. See developer notes for custom setups.
-- **Limits**: Windows x64 installer only for now; the installer is unsigned; hard subtitles require re-encoding the whole video and are slower than soft subtitles.
+## Privacy, limits and optional backend
+
+- **Local processing**: video, subtitles and model inference stay on your computer. VoxSub has no telemetry and never uploads content automatically; data leaves your machine only when you manually give an AI chat check package to an external AI chat.
+- **Consent before download**: the wizard shows every component's URL and destination before downloading and starts only after you tick confirmation. First downloads are large (the portable Ollama runtime is about 1.8 GB, models range from several GB to over ten GB; see the release page and wizard for current sizes), so plan disk space and keep a network connection available.
+- **VRAM**: an 8 GB GPU usually cannot hold Qwen3.5 4B and HY-MT1.5 7B together. Jobs load them in stages, and review/semantic judgment may load the draft model again. Use “Performance & preheat” to warm, refresh or release ASR VRAM.
+- **Hard subtitles are slower**: they require re-encoding the entire video; soft subtitles only mux a subtitle track. Auto/GPU encoding may fall back to libx264, so encoding can end up on the CPU.
+- **Platform and signing**: only a Windows x64 installer is provided for now, and it is not code-signed.
+- **Language boundaries**: auto-detection for embedded text subtitles uses the writing system, so kanji-only Japanese can be taken for Chinese. There is no subtitle-track picker, and bitmap subtitles fall back to ASR. Select Japanese explicitly when needed.
+
+### Optional: Qwen3-ASR 1.7B
+
+The default wizard and installer provide the ready-to-use Faster-Whisper backend. Qwen3-ASR 1.7B weights can be downloaded from the model picker, but **both downloading and running require a separately prepared Qwen Python environment and dependencies first** (it is not bundled, and download reports that the runtime is missing when it is absent). Install `qwen_asr`, PyTorch, `faster-whisper` and the worker's other dependencies separately:
+
+- Development looks for `.venv-qwen-asr\Scripts\python.exe` and `python\qwen-asr-worker\transcribe_qwen.py`; override them with `VOXSUB_QWEN_ASR_PYTHON` and `VOXSUB_QWEN_ASR_WORKER`. The packaged app expects `resources\qwen-asr\python.exe`, with the same environment overrides.
+- Qwen produces the text while faster-whisper `medium` supplies timing, so that model is also required. This backend does not run the UI automatic-language preflight or ASR gap fill, and is not part of the resident “Load ASR / Release ASR VRAM” preload controls. Faster-Whisper is sufficient for normal use.
+
+Questions, feature ideas or bugs? Open a [GitHub Issue](https://github.com/Bulutor/VoxSub/issues) with the version, Windows version and shareable reproduction details.
