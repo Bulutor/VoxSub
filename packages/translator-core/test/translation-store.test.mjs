@@ -140,7 +140,7 @@ test('draft style round-trips, survives cue-only saves and legacy drafts get def
     cues,
   });
   let doc = readTranslationDraft(dir);
-  assert.equal(doc.schemaVersion, 2);
+  assert.equal(doc.schemaVersion, 3);
   assert.equal(doc.style.fontFamily, 'Microsoft YaHei');
   assert.equal(doc.style.positionX, 50);
 
@@ -174,7 +174,7 @@ test('draft style round-trips, survives cue-only saves and legacy drafts get def
   legacy.schemaVersion = 1;
   fs.writeFileSync(file, JSON.stringify(legacy), 'utf8');
   const migrated = readTranslationDraft(dir);
-  assert.equal(migrated.schemaVersion, 2);
+  assert.equal(migrated.schemaVersion, 3);
   assert.equal(migrated.style.fontFamily, 'Microsoft YaHei');
   assert.equal(migrated.style.fontSize, 20);
   assert.equal(migrated.style.positionX, 50);
@@ -201,11 +201,44 @@ test('legacy cues hydrate per-cue positions, and position/layer survive a cue-on
     saveTranslationDraft(dir, [{
       ...doc.cues[0],
       position: { x: 55.5, y: 12.3, sourceX: 44.4, sourceY: 9.9 },
-      layer: 3,
+      layer: 2,
     }]);
     doc = readTranslationDraft(dir);
     assert.deepEqual(doc.cues[0].position, { x: 55.5, y: 12.3, sourceX: 44.4, sourceY: 9.9 });
-    assert.equal(doc.cues[0].layer, 3);
+    assert.equal(doc.cues[0].layer, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('schema v2 drafts spread overlapping cues across three tracks once, then layer overrides persist', () => {
+  const dir = tempJob();
+  try {
+    createTranslationDraft(dir, {
+      jobId: 'job-tracks',
+      targetLang: 'zh',
+      cues: [
+        { id: 'a', startMs: 0, endMs: 2000, layer: 0, sourceText: 'A', targetText: '甲' },
+        { id: 'b', startMs: 500, endMs: 1500, layer: 0, sourceText: 'B', targetText: '乙' },
+        { id: 'c', startMs: 1000, endMs: 3000, layer: 0, sourceText: 'C', targetText: '丙' },
+        { id: 'd', startMs: 4000, endMs: 5000, layer: 0, sourceText: 'D', targetText: '丁' },
+      ],
+    });
+    const file = path.join(dir, 'work', 'translation.json');
+    const legacy = JSON.parse(fs.readFileSync(file, 'utf8'));
+    legacy.schemaVersion = 2;
+    legacy.cues.forEach((cue) => { cue.layer = 0; });
+    fs.writeFileSync(file, JSON.stringify(legacy, null, 2), 'utf8');
+    let doc = readTranslationDraft(dir);
+    assert.equal(doc.schemaVersion, 3);
+    assert.deepEqual(doc.cues.map((cue) => cue.layer), [0, 1, 2, 0]);
+
+    saveTranslationDraft(dir, doc.cues.map((cue) => (
+      cue.id === 'a' ? { ...cue, layer: 2 } : cue
+    )));
+    doc = readTranslationDraft(dir);
+    assert.equal(doc.schemaVersion, 3);
+    assert.deepEqual(doc.cues.map((cue) => cue.layer), [2, 1, 2, 0]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

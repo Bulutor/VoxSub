@@ -10,13 +10,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  assignInitialCueTracks,
   hydrateCuePlacement,
   normalizeCueLayer,
   normalizeCuePosition,
   normalizeSubtitleStyle,
 } from './subtitle-style.mjs';
 
-export const TRANSLATION_SCHEMA_VERSION = 2;
+export const TRANSLATION_SCHEMA_VERSION = 3;
 const MAX_CUES = 20000;
 const MAX_TEXT = 20000;
 
@@ -166,7 +167,13 @@ export function createTranslationDraft(jobDir, doc) {
     lang: doc.targetLang,
     preset: doc.options?.stylePreset,
   });
-  const cues = sanitizeCues(doc.cues ?? []).map((cue) => hydrateCuePlacement(cue, style));
+  const rawCues = doc.cues ?? [];
+  const hasExplicitTrack = rawCues.some((cue) => cue && cue.layer !== undefined && cue.layer !== null);
+  const initialTracks = hasExplicitTrack ? null : assignInitialCueTracks(rawCues);
+  const cues = sanitizeCues(rawCues).map((cue, index) => hydrateCuePlacement(
+    initialTracks ? { ...cue, layer: initialTracks[index] } : cue,
+    style,
+  ));
   const base = {
     schemaVersion: TRANSLATION_SCHEMA_VERSION,
     jobId: doc.jobId,
@@ -200,12 +207,20 @@ export function readTranslationDraft(jobDir) {
   if (!doc || typeof doc !== 'object' || !Array.isArray(doc.cues)) {
     throw new Error('translation draft is invalid');
   }
-  doc.schemaVersion = TRANSLATION_SCHEMA_VERSION;
+  const previousVersion = Number(doc.schemaVersion) || 0;
   doc.style = normalizeSubtitleStyle(doc.style, {
     lang: doc.targetLang,
     preset: doc.options?.stylePreset,
   });
-  doc.cues = sanitizeCues(doc.cues).map((cue) => hydrateCuePlacement(cue, doc.style));
+  const rawCues = doc.cues;
+  const initialTracks = previousVersion < TRANSLATION_SCHEMA_VERSION
+    ? assignInitialCueTracks(rawCues)
+    : null;
+  doc.cues = sanitizeCues(rawCues).map((cue, index) => hydrateCuePlacement(
+    initialTracks ? { ...cue, layer: initialTracks[index] } : cue,
+    doc.style,
+  ));
+  doc.schemaVersion = TRANSLATION_SCHEMA_VERSION;
   doc.summary = summarizeTranslation(doc.cues);
   return doc;
 }

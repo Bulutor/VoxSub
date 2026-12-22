@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   anchorSourcePosition,
   applySubtitleStylePreset,
+  assignInitialCueTracks,
   assColor,
   buildAss,
   defaultCuePosition,
@@ -141,8 +142,10 @@ test('per-cue positions, source anchoring, hydration and multi-layer ASS events'
   assert.deepEqual(normalizeCuePosition({ x: 140, y: -5, sourceX: 'x', sourceY: 99.5 }), {
     x: 100, y: 0, sourceX: 100, sourceY: 99.5,
   });
-  assert.equal(normalizeCueLayer(1400), 999);
-  assert.equal(normalizeCueLayer(-1400), -999);
+  assert.equal(normalizeCueLayer(1400), 2);
+  assert.equal(normalizeCueLayer(-1400), 1);
+  assert.equal(normalizeCueLayer(3), 0);
+  assert.equal(normalizeCueLayer(-1), 2);
   assert.equal(normalizeCueLayer('bad'), 0);
   assert.deepEqual(anchorSourcePosition(first.position), { x: 78, y: 22, sourceX: 78, sourceY: 11 });
 
@@ -152,11 +155,24 @@ test('per-cue positions, source anchoring, hydration and multi-layer ASS events'
   assert.ok(ass.includes('Dialogue: 1,0:00:01.00,0:00:03.00,Source,,0,0,0,,{\\an5\\pos(76.80,72.00)}srcB'));
   assert.ok(ass.includes('Dialogue: 1,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an5\\pos(115.20,115.20)}B'));
 
-  // Negative layers are shifted together so the largest layer still draws on top.
+  // The three explicit layers map directly to ASS layers 0/1/2 (higher on top).
   const layered = buildAss([
-    { id: 'low', startMs: 0, endMs: 1000, targetText: 'LOW', layer: -2 },
-    { id: 'high', startMs: 0, endMs: 1000, targetText: 'HIGH', layer: 0 },
+    { id: 'c', startMs: 0, endMs: 1000, targetText: 'HIGH', layer: 2 },
+    { id: 'a', startMs: 0, endMs: 1000, targetText: 'LOW', layer: 0 },
+    { id: 'b', startMs: 0, endMs: 1000, targetText: 'MID', layer: 1 },
   ], style);
-  assert.ok(layered.includes('Dialogue: 0,0:00:00.00,0:00:01.00,Default'));
-  assert.ok(layered.includes('Dialogue: 2,0:00:00.00,0:00:01.00,Default'));
+  assert.match(layered, /Dialogue: 0,[^\n]+LOW/);
+  assert.match(layered, /Dialogue: 1,[^\n]+MID/);
+  assert.match(layered, /Dialogue: 2,[^\n]+HIGH/);
+});
+
+test('initial track migration spreads overlapping cues over three tracks and stays deterministic', () => {
+  const cues = [
+    { id: 'a', startMs: 0, endMs: 2000, layer: 0 },
+    { id: 'b', startMs: 500, endMs: 1500, layer: 0 },
+    { id: 'c', startMs: 1000, endMs: 3000, layer: 0 },
+    { id: 'd', startMs: 4000, endMs: 5000, layer: 0 },
+  ];
+  assert.deepEqual(assignInitialCueTracks(cues), [0, 1, 2, 0]);
+  assert.deepEqual(assignInitialCueTracks([...cues].reverse()), [0, 2, 1, 0]);
 });

@@ -481,7 +481,7 @@
     "trackSource": "Source",
     "trackTarget": "Translation",
     "timelineHint": "Drag blocks to move · Drag edges to trim · Gaps allowed · Snaps to playhead, seconds or neighbour edges",
-    "timelineKeyHint": "←/→: video seek (selected control-bar step)\nCtrl+←/→: move cue 100ms · Shift+←/→: trim end · Alt+←/→: trim start\nCtrl+Shift+←/→: align start to playhead (← when playhead is left, → when right)\nCtrl+Alt+←/→: align end to playhead (← when playhead is left, → when right)\nJ or double-click the playhead handle: pin/release the playhead (pinned: cue clicks do not jump it; other seeks and playback still move it)\nK: center the current playhead line in the timeline (time does not change) · G: toggle continuous center-follow\nTimeline cue: right-click to raise/lower one layer (higher layers draw above overlapping cues)",
+    "timelineKeyHint": "←/→: video seek (selected control-bar step)\nCtrl+←/→: move cue 100ms · Shift+←/→: trim end · Alt+←/→: trim start\nCtrl+Shift+←/→: align start to playhead (← when playhead is left, → when right)\nCtrl+Alt+←/→: align end to playhead (← when playhead is left, → when right)\nJ or double-click the playhead handle: pin/release the playhead (pinned: cue clicks do not jump it; other seeks and playback still move it)\nK: center the current playhead line in the timeline (time does not change) · G: toggle continuous center-follow\nTimeline cue: right-click to raise/lower and cycle through three track pairs (higher tracks draw above; empty tracks are hidden)",
     "gapBefore": "Before: {{ms}} ms gap",
     "gapAfter": "After: {{ms}} ms gap",
     "zoomLevel": "Timeline zoom",
@@ -546,7 +546,8 @@
     "exportCancel": "Cancel",
     "centerFollowLabel": "G Center follow",
     "centerFollowHint": "Press G to toggle continuous center-follow; press K to center the current playhead once.",
-    "noRoomForCue": "There is not enough room before the next cue to insert a new subtitle"
+    "noRoomForCue": "There is not enough room before the next cue to insert a new subtitle",
+    "trackNumber": "Track {{track}} / {{count}}"
   },
   "subtitleStyle": {
     "title": "Subtitle style",
@@ -693,5 +694,33 @@
     "stageDone": "Finishing up…",
     "stageError": "Setup failed",
     "manualHint": "You can also run resources\\scripts\\setup-runtime.ps1 from the install folder to open this wizard directly."
+  },
+  "shortcuts": {
+    "open": "Shortcuts",
+    "title": "Keyboard shortcuts",
+    "subtitle": "Editor shortcuts and mouse actions at a glance",
+    "close": "Close",
+    "playback": "Playback",
+    "timeline": "Timeline",
+    "position": "Position",
+    "playPause": "Play / pause",
+    "seek": "Seek video back / forward (control-bar step: 1s / 5s / 10s; also works with a cue bar focused)",
+    "centerOnce": "Center the current playhead line (does not change time)",
+    "centerFollow": "Toggle continuous center-follow",
+    "pin": "Pin / release the playhead line (or double-click the white playhead handle)",
+    "playheadNudge": "Playhead focused: nudge 100ms",
+    "playheadNudgeFast": "Playhead focused: nudge 1000ms",
+    "cueMove": "Cue bar focused: move the whole cue 100ms",
+    "cueEnd": "Cue bar focused: trim the end by 100ms",
+    "cueStart": "Cue bar focused: trim the start by 100ms",
+    "cueAlignStart": "Cue bar focused: align the cue start to the playhead line",
+    "cueAlignEnd": "Cue bar focused: align the cue end to the playhead line",
+    "rightClickKey": "Right-click cue bar",
+    "rightClick": "Raise / Lower: cycle through the three track pairs (higher tracks draw above in the final video)",
+    "positionNudge": "Preview subtitle focused: move the current slot of this cue by 1%",
+    "positionNudgeFast": "Preview subtitle focused: move the current slot of this cue by 5%",
+    "dragKey": "Drag preview subtitle",
+    "dragPosition": "Drag the current slot of this cue (snaps to the 3×3 guides)",
+    "footnote": "When a text field, select, dialog or the speed menu is open, editing shortcuts yield to native input; right-click and drag actions apply on the corresponding controls."
   }
 }

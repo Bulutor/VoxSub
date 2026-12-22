@@ -15,6 +15,7 @@ import SubtitlePreviewOverlay from './SubtitlePreviewOverlay';
 import SubtitleStylePanel from './SubtitleStylePanel';
 import VideoRateMenu from './VideoRateMenu';
 import ExportArtifactsDialog from './ExportArtifactsDialog';
+import ShortcutGuideModal from './ShortcutGuideModal';
 import { formatClock, parseClock } from '../time';
 import { MIN_CUE_MS, pickNeighborAfterDelete, validateCueTiming } from '../subtitleTiming';
 import {
@@ -262,6 +263,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const [review, setReview] = useState({ exists: false });
   const [reviewOpen, setReviewOpen] = useState(false);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [layoutPreference, setLayoutPreference] = useState(() => loadEditorLayout());
   const [layoutViewport, setLayoutViewport] = useState({ mainWidth: 0, workspaceHeight: 0 });
@@ -279,7 +281,9 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const versionRef = useRef(0);
   const saveChainRef = useRef(Promise.resolve(true));
   const initialSeekRef = useRef(true);
+  const currentMsRef = useRef(currentMs);
   layoutPreferenceRef.current = layoutPreference;
+  currentMsRef.current = currentMs;
 
   const effectiveLayout = useMemo(
     () => computeEditorLayout(layoutPreference, layoutViewport),
@@ -296,6 +300,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     setReview({ exists: false });
     setReviewOpen(false);
     setGlossaryOpen(false);
+    setShortcutsOpen(false);
     setNotice('');
     setStyle(null);
     styleRef.current = null;
@@ -574,6 +579,24 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     video.defaultPlaybackRate = playbackRate;
     video.playbackRate = playbackRate;
   }, [playbackRate, doc?.previewFile, loading, videoError]);
+
+  // timeupdate only fires a few times per second. While playing, drive the
+  // playhead/preview from requestAnimationFrame so it follows the display
+  // refresh rate; paused seeks still come from timeupdate.
+  useEffect(() => {
+    if (!playing) return undefined;
+    const video = videoRef.current;
+    if (!video) return undefined;
+    let frame = 0;
+    const tick = () => {
+      if (video.paused || video.ended) return;
+      const ms = Math.round(video.currentTime * 1000);
+      setCurrentMs((prev) => (prev === ms ? prev : ms));
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [doc?.previewFile, loading, playing]);
 
   const handleClose = useCallback(async () => {
     if (dirty) {
@@ -938,7 +961,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
   const deleteCue = useCallback((id) => {
     const prev = cuesRef.current;
     if (prev.length <= 1 || !prev.some((cue) => cue.id === id)) return;
-    const neighbor = selectedId === id ? pickNeighborAfterDelete(prev, id, currentMs) : null;
+    const neighbor = selectedId === id ? pickNeighborAfterDelete(prev, id, currentMsRef.current) : null;
     const next = prev.filter((cue) => cue.id !== id);
     cuesRef.current = next;
     setCues(next);
@@ -947,7 +970,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
       seek(neighbor.atMs, { pause: true });
     }
     bump();
-  }, [bump, currentMs, seek, selectedId]);
+  }, [bump, seek, selectedId]);
 
   const adjustCueLayer = useCallback((id, delta) => {
     const prev = cuesRef.current;
@@ -1087,6 +1110,10 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     if (reviewOpen || glossaryOpen) return undefined;
     const onKey = (event) => {
       if (event.key !== 'Escape') return;
+      if (shortcutsOpen) {
+        setShortcutsOpen(false);
+        return;
+      }
       if (exportDialogOpen) {
         setExportDialogOpen(false);
         return;
@@ -1101,10 +1128,10 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [confirm, exportDialogOpen, handleClose, glossaryOpen, reviewOpen]);
+  }, [confirm, exportDialogOpen, handleClose, glossaryOpen, reviewOpen, shortcutsOpen]);
 
   useEffect(() => {
-    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen || exportDialogOpen) return undefined;
+    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen || exportDialogOpen || shortcutsOpen) return undefined;
     const onPlaybackKey = (event) => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -1122,10 +1149,10 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     };
     window.addEventListener('keydown', onPlaybackKey);
     return () => window.removeEventListener('keydown', onPlaybackKey);
-  }, [confirm, exportDialogOpen, glossaryOpen, rateMenuOpen, reviewOpen, seekBy, seekStepMs, togglePlayback]);
+  }, [confirm, exportDialogOpen, glossaryOpen, rateMenuOpen, reviewOpen, seekBy, seekStepMs, shortcutsOpen, togglePlayback]);
 
   useEffect(() => {
-    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen || exportDialogOpen) return undefined;
+    if (reviewOpen || glossaryOpen || confirm || rateMenuOpen || exportDialogOpen || shortcutsOpen) return undefined;
     const onTimelineShortcutKey = (event) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1141,7 +1168,7 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
     };
     window.addEventListener('keydown', onTimelineShortcutKey);
     return () => window.removeEventListener('keydown', onTimelineShortcutKey);
-  }, [confirm, exportDialogOpen, glossaryOpen, rateMenuOpen, reviewOpen, togglePlayheadLock]);
+  }, [confirm, exportDialogOpen, glossaryOpen, rateMenuOpen, reviewOpen, shortcutsOpen, togglePlayheadLock]);
 
   const saveLabel = saving === 'saving'
     ? t('editor.saving')
@@ -1197,6 +1224,14 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
             disabled={exporting}
           >
             ← {t('editor.back')}
+          </button>
+          <button
+            className="btn small ghost ed-shortcuts"
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            aria-haspopup="dialog"
+          >
+            {t('shortcuts.open')}
           </button>
           <div className="ed-title-wrap">
             <div className="ed-title" title={doc?.input || ''}>{basename(doc?.input) || '—'}</div>
@@ -1335,13 +1370,21 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
                     className="ed-video"
                     src={window.voxsub.mediaUrl(doc.previewFile)}
                     preload="metadata"
-                    onTimeUpdate={(event) => setCurrentMs(Math.round(event.currentTarget.currentTime * 1000))}
+                    onTimeUpdate={(event) => {
+                      if (!playing) setCurrentMs(Math.round(event.currentTarget.currentTime * 1000));
+                    }}
                     onPlay={(event) => {
                       setPlaying(true);
                       setCurrentMs(Math.round(event.currentTarget.currentTime * 1000));
                     }}
-                    onPause={() => setPlaying(false)}
-                    onEnded={() => setPlaying(false)}
+                    onPause={(event) => {
+                      setPlaying(false);
+                      setCurrentMs(Math.round(event.currentTarget.currentTime * 1000));
+                    }}
+                    onEnded={(event) => {
+                      setPlaying(false);
+                      setCurrentMs(Math.round(event.currentTarget.currentTime * 1000));
+                    }}
                     onVolumeChange={(event) => setMuted(event.currentTarget.muted)}
                     onLoadedMetadata={(event) => {
                       const video = event.currentTarget;
@@ -1561,6 +1604,10 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
           onCancel={() => setExportDialogOpen(false)}
           onConfirm={confirmExportSelection}
         />
+      )}
+
+      {shortcutsOpen && (
+        <ShortcutGuideModal onClose={() => setShortcutsOpen(false)} />
       )}
     </div>
   );

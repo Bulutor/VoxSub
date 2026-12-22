@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import GuideModal from './GuideModal';
+import ShortcutGuideModal from './ShortcutGuideModal';
 import logoUrl from '../assets/logo.png';
 
 const LOCALES = [
@@ -21,6 +22,7 @@ export default function Header({
 }) {
   const { t } = useTranslation();
   const [guideOpen, setGuideOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const loading = Boolean(ollama?.loading);
   const online = Boolean(ollama?.online);
   const installed = Boolean(ollama?.installed);
@@ -73,6 +75,14 @@ export default function Header({
               >
                 {t('guide.open')}
               </button>
+              <button
+                className="brand-guide brand-shortcuts"
+                type="button"
+                onClick={() => setShortcutsOpen(true)}
+                aria-haspopup="dialog"
+              >
+                {t('shortcuts.open')}
+              </button>
             </div>
             <div className="brand-sub">{t('app.subtitle')}</div>
           </div>
@@ -123,6 +133,7 @@ export default function Header({
         </div>
       </header>
       {guideOpen && <GuideModal onClose={() => setGuideOpen(false)} />}
+      {shortcutsOpen && <ShortcutGuideModal onClose={() => setShortcutsOpen(false)} />}
     </>
   );
 }

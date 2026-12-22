@@ -1,15 +1,16 @@
 /**
  * Vertical sizing and lane allocation for the bilingual subtitle timeline.
  *
- * A cue draws two bars (source above translation), so the agreed maximum of
- * four vertical bars means at most two overlapping cue groups. Non-overlapping
- * cues stay on the first group; extra groups appear only for real time overlap.
+ * Each cue draws a source/translation pair on one of three explicit tracks
+ * (layer 0 = bottom, 1 = middle, 2 = top). Empty tracks are not rendered.
  */
+
+import { normalizeCueLayer } from '../../../../packages/translator-core/src/subtitle-style.mjs';
 
 export const TIMELINE_CUE_HEIGHT = 28;
 export const TIMELINE_ROW_GAP = 5;
 export const TIMELINE_GROUP_GAP = 10;
-export const TIMELINE_MAX_GROUPS = 2;
+export const TIMELINE_MAX_GROUPS = 3;
 export const TIMELINE_RULER_HEIGHT = 24;
 export const TIMELINE_VIDEO_GAP = 10;
 export const TIMELINE_VIDEO_HEIGHT = 52;
@@ -33,36 +34,25 @@ export function timelineContentHeight(groupCount, { hasVideoTrack = true } = {})
 }
 
 /**
- * Greedy interval partitioning: a later cue can share the earliest lane whose
- * previous cue has already ended. Overlap beyond the two-group limit wraps
- * deterministically; the scrollbar still keeps every cue reachable.
+ * Group cues by their explicit track layer. Only non-empty tracks are shown,
+ * ordered top-to-bottom (highest layer first). Cues inside a track stay in
+ * chronological order; an explicit layer is not rebalanced automatically.
  */
-export function assignTimelineLanes(cues, { maxGroups = TIMELINE_MAX_GROUPS } = {}) {
-  const limit = Math.max(1, Math.round(Number(maxGroups) || TIMELINE_MAX_GROUPS));
-  const sorted = [...(cues ?? [])].sort((a, b) => (
-    Number(a.startMs) - Number(b.startMs)
-    || Number(a.endMs) - Number(b.endMs)
-    || String(a.id).localeCompare(String(b.id))
-  ));
-  const laneEnds = [];
-  const lanes = new Map();
-  for (const cue of sorted) {
-    const start = Number(cue.startMs) || 0;
-    const end = Number(cue.endMs) || 0;
-    let lane = laneEnds.findIndex((laneEnd) => laneEnd <= start + 1);
-    if (lane === -1) {
-      lane = laneEnds.length;
-      laneEnds.push(end);
-    } else {
-      laneEnds[lane] = end;
-    }
-    lanes.set(cue.id, lane % limit);
-  }
-  return lanes;
-}
-
-export function timelineLaneCount(lanes, maxGroups = TIMELINE_MAX_GROUPS) {
-  let highest = -1;
-  for (const lane of lanes.values()) highest = Math.max(highest, lane);
-  return Math.max(1, Math.min(maxGroups, highest + 1));
+export function timelineTrackGroups(cues) {
+  const buckets = new Map();
+  (cues ?? []).forEach((cue, index) => {
+    const layer = normalizeCueLayer(cue?.layer);
+    if (!buckets.has(layer)) buckets.set(layer, []);
+    buckets.get(layer).push({ cue, index });
+  });
+  return [...buckets.entries()]
+    .sort(([a], [b]) => b - a)
+    .map(([layer, items]) => ({
+      layer,
+      items: items.sort((a, b) => (
+        Number(a.cue.startMs) - Number(b.cue.startMs)
+        || Number(a.cue.endMs) - Number(b.cue.endMs)
+        || a.index - b.index
+      )),
+    }));
 }

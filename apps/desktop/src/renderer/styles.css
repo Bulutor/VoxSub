@@ -1984,10 +1984,12 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-s
   position: absolute;
   top: 0;
   bottom: 0;
+  left: 0;
   z-index: 4;
   width: 0;
   outline: none;
   pointer-events: none;
+  will-change: transform;
 }
 .ed-playhead-hit { position: absolute; top: 0; left: -8px; width: 16px; height: 24px; pointer-events: auto; cursor: ew-resize; touch-action: none; }
 .ed-playhead-handle { position: absolute; top: 0; left: -5px; width: 10px; height: 18px; border-radius: 4px; background: #f8fafc; border: 1px solid rgba(10, 14, 20, 0.85); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55); pointer-events: none; }
@@ -2413,6 +2415,24 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-s
 .ed-export-option.ed-export-metadata:hover { border-color: transparent; background: rgba(11, 17, 26, .4); }
 .ed-export-name { min-width: 0; overflow-wrap: anywhere; }
 .ed-export-submit:disabled { opacity: .45; cursor: not-allowed; }
+.shortcut-guide-overlay { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(3, 7, 12, .82); }
+.shortcut-guide-modal { width: min(760px, calc(100vw - 48px)); max-height: min(82vh, 760px); display: flex; flex-direction: column; padding: 18px 20px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.shortcut-guide-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex: 0 0 auto; }
+.shortcut-guide-title { color: var(--text); font-size: 14px; font-weight: 650; }
+.shortcut-guide-subtitle { margin-top: 4px; color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+.shortcut-guide-close { flex: 0 0 auto; }
+.shortcut-guide-body { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 14px 3px 6px 0; }
+.shortcut-guide-group h3 { margin: 0 0 7px; color: var(--accent); font-size: 10.5px; font-weight: 650; letter-spacing: .04em; }
+.shortcut-guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; }
+.shortcut-guide-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; padding: 4px 8px 4px 9px; border: 1px solid rgba(36, 48, 66, .6); border-radius: 6px; background: rgba(11, 17, 26, .45); }
+.shortcut-guide-desc { min-width: 0; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+.shortcut-guide-keys { flex: 0 0 auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 56%; }
+.shortcut-guide-kbd { display: inline-flex; align-items: center; justify-content: center; min-height: 20px; padding: 1px 6px; border: 1px solid #33465e; border-bottom-color: #223247; border-radius: 5px; background: #0b111a; color: var(--text); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 9.5px; line-height: 1.3; white-space: nowrap; box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .06); }
+.shortcut-guide-footnote { flex: 0 0 auto; margin: 6px 0 0; padding-top: 9px; border-top: 1px solid rgba(36, 48, 66, .7); color: var(--faint); font-size: 9.5px; line-height: 1.5; }
+@media (max-width: 760px) {
+  .shortcut-guide-grid { grid-template-columns: 1fr; }
+  .shortcut-guide-row { align-items: flex-start; }
+}
 .ed-cue-menu { position: fixed; z-index: 310; display: flex; flex-direction: column; gap: 1px; width: 132px; padding: 4px; border: 1px solid #33465e; border-radius: 8px; background: #0d1622; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
 .ed-cue-menu-item { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--text); font-size: 11px; text-align: left; cursor: pointer; }
 .ed-cue-menu-item:hover, .ed-cue-menu-item:focus-visible { outline: none; background: rgba(45, 212, 191, .12); color: var(--accent); }

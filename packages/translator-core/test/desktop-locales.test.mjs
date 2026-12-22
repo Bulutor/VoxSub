@@ -49,6 +49,7 @@ test('the review-mode and AI chat review namespaces have matching keys in all th
       aiReview: leafPaths(json.aiReview),
       glossary: leafPaths(json.glossary),
       subtitleStyle: leafPaths(json.subtitleStyle),
+      shortcuts: leafPaths(json.shortcuts),
     };
   });
   for (const shape of shapes.slice(1)) assert.deepEqual(shape, shapes[0]);
@@ -61,6 +62,7 @@ test('new timeline and subtitle-style labels exist in every locale', () => {
     'playbackRate', 'playbackRateHint', 'seekStep', 'seekStepHint', 'shortcutHint',
     'lockPlayheadHint', 'unlockPlayheadHint',
     'layerUp', 'layerDown', 'centerFollowLabel', 'centerFollowHint', 'noRoomForCue',
+    'trackNumber',
     'exportSelectHint', 'exportMetadata', 'exportConfigFile', 'exportManifestFile',
     'exportSelectable', 'exportCancel',
   ];
@@ -85,6 +87,16 @@ test('new timeline and subtitle-style labels exist in every locale', () => {
     assert.ok(json.editor.timelineKeyHint.includes('Ctrl+←/→'), `${locale}: timeline hint must show Ctrl+arrow for moving a cue`);
     assert.ok(json.editor.timelineKeyHint.includes('J'), `${locale}: timeline hint must mention the playhead pin key`);
     assert.ok(json.editor.timelineKeyHint.includes('K') && json.editor.timelineKeyHint.includes('G'), `${locale}: timeline hint must mention K center and G follow`);
+    assert.ok(json.editor.trackNumber.includes('{{track}}') && json.editor.trackNumber.includes('{{count}}'), `${locale}: track number label must contain its placeholders`);
+    for (const key of [
+      'open', 'title', 'close', 'playback', 'timeline', 'position',
+      'playPause', 'seek', 'centerOnce', 'centerFollow', 'pin',
+      'cueMove', 'cueEnd', 'cueStart', 'cueAlignStart', 'cueAlignEnd',
+      'rightClick', 'positionNudge', 'positionNudgeFast', 'dragPosition', 'footnote',
+    ]) {
+      assert.equal(typeof json.shortcuts[key], 'string', `${locale}: shortcuts.${key}`);
+      assert.ok(json.shortcuts[key].trim().length > 0, `${locale}: shortcuts.${key} is empty`);
+    }
     assert.equal(typeof json.artifact.bilingual_hardsub_video, 'string', `${locale}: bilingual video label`);
     assert.ok(json.artifact.bilingual_hardsub_video.trim().length > 0, `${locale}: bilingual video label is empty`);
     assert.notEqual(json.editor.lockPlayheadHint, json.editor.unlockPlayheadHint, `${locale}: pinned and released hints must differ`);

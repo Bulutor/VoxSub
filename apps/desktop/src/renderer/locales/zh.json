@@ -481,7 +481,7 @@
     "trackSource": "原语言",
     "trackTarget": "译文",
     "timelineHint": "拖色块移动 · 拖两端改起止 · 允许留白 · 吸附播放头/整秒/相邻边缘",
-    "timelineKeyHint": "方向键：视频快退/快进（按控制条步进）\nCtrl+←/→：移动字幕条 100ms · Shift+←/→：改结束 · Alt+←/→：改开始\nCtrl+Shift+←/→：开头对齐竖线（竖线在左按 ←，在右按 →）\nCtrl+Alt+←/→：结尾对齐竖线（竖线在左按 ←，在右按 →）\nJ 或双击播放头线头：固定/解锁竖线（固定后点击字幕条不回跳；其他定位/播放照常移动竖线）\nK：当前播放头竖线居中到时间轴（不改时间） · G：开启/关闭持续居中跟随\n时间轴字幕条：右键可上浮/下沉一层（时间重叠时越靠上层越在上方）",
+    "timelineKeyHint": "方向键：视频快退/快进（按控制条步进）\nCtrl+←/→：移动字幕条 100ms · Shift+←/→：改结束 · Alt+←/→：改开始\nCtrl+Shift+←/→：开头对齐竖线（竖线在左按 ←，在右按 →）\nCtrl+Alt+←/→：结尾对齐竖线（竖线在左按 ←，在右按 →）\nJ 或双击播放头线头：固定/解锁竖线（固定后点击字幕条不回跳；其他定位/播放照常移动竖线）\nK：当前播放头竖线居中到时间轴（不改时间） · G：开启/关闭持续居中跟随\n时间轴字幕条：右键可上浮/下沉，在三对轨道间循环移动（轨道越高越在上层，空轨不显示）",
     "gapBefore": "前留白 {{ms}} ms",
     "gapAfter": "后留白 {{ms}} ms",
     "zoomLevel": "时间轴缩放",
@@ -546,7 +546,8 @@
     "exportCancel": "取消",
     "centerFollowLabel": "G 居中跟随",
     "centerFollowHint": "按 G 开启/关闭持续居中跟随；按 K 一次性将当前竖线居中。",
-    "noRoomForCue": "下一条字幕前没有足够空隙，无法插入新字幕"
+    "noRoomForCue": "下一条字幕前没有足够空隙，无法插入新字幕",
+    "trackNumber": "当前轨道：{{track}} / {{count}}"
   },
   "subtitleStyle": {
     "title": "字幕样式",
@@ -692,5 +693,33 @@
     "stageAsr": "正在下载 {{name}}…",
     "stageDone": "正在收尾…",
     "manualHint": "也可以运行安装目录中的 resources\\scripts\\setup-runtime.ps1 直接打开此向导。"
+  },
+  "shortcuts": {
+    "open": "快捷键",
+    "title": "快捷键",
+    "subtitle": "字幕编辑器快捷键与鼠标操作一览",
+    "close": "关闭",
+    "playback": "播放",
+    "timeline": "时间轴",
+    "position": "位置",
+    "playPause": "播放 / 暂停",
+    "seek": "视频快退 / 快进（按控制条步进 1s / 5s / 10s；焦点在字幕条时同样生效）",
+    "centerOnce": "当前播放头竖线居中（不改变时间）",
+    "centerFollow": "开启 / 关闭持续居中跟随",
+    "pin": "固定 / 解锁播放头竖线（也可双击播放头白色线头）",
+    "playheadNudge": "聚焦播放头时：微调 100ms",
+    "playheadNudgeFast": "聚焦播放头时：微调 1000ms",
+    "cueMove": "聚焦字幕条时：整条字幕移动 100ms",
+    "cueEnd": "聚焦字幕条时：改字幕结束时间 100ms",
+    "cueStart": "聚焦字幕条时：改字幕开始时间 100ms",
+    "cueAlignStart": "聚焦字幕条时：字幕开头对齐播放头竖线",
+    "cueAlignEnd": "聚焦字幕条时：字幕结尾对齐播放头竖线",
+    "rightClickKey": "右键字幕条",
+    "rightClick": "上浮 / 下沉：在三对轨道间循环移动（轨道越高，成片越在上层）",
+    "positionNudge": "聚焦预览字幕时：当前字幕当前档位移动 1%",
+    "positionNudgeFast": "聚焦预览字幕时：当前字幕当前档位移动 5%",
+    "dragKey": "拖动预览字幕",
+    "dragPosition": "拖动当前字幕当前档位（自动吸附九宫格参考点）",
+    "footnote": "输入框、下拉框、弹窗或倍速菜单打开时，编辑类快捷键会让位给原生输入；右键、拖动类操作在对应控件上使用。"
   }
 }

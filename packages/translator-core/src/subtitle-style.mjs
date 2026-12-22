@@ -175,8 +175,7 @@ export function setSourceSubtitleAbove(style, enabled, options = {}) {
   }, options);
 }
 
-export const CUE_LAYER_MIN = -999;
-export const CUE_LAYER_MAX = 999;
+export const CUE_TRACK_COUNT = 3;
 
 /** Normalize the per-cue X/Y for both slots; null means "use the style defaults". */
 export function normalizeCuePosition(input) {
@@ -194,7 +193,44 @@ export function normalizeCuePosition(input) {
 export function normalizeCueLayer(value) {
   const numeric = Math.round(Number(value));
   if (!Number.isFinite(numeric)) return 0;
-  return Math.max(CUE_LAYER_MIN, Math.min(CUE_LAYER_MAX, numeric));
+  return ((numeric % CUE_TRACK_COUNT) + CUE_TRACK_COUNT) % CUE_TRACK_COUNT;
+}
+
+/**
+ * One-time migration for drafts from before the three-track timeline.
+ * Old layer values are only used as a priority hint so a previously raised
+ * cue stays above a lowered one. Overlapping cues (by start/end) are spread
+ * greedily across the three tracks; non-overlapping cues stay on the bottom
+ * track 0. The returned array matches the input cue order.
+ */
+export function assignInitialCueTracks(cues) {
+  const list = Array.isArray(cues) ? cues : [];
+  const sorted = list.map((cue, index) => ({
+    cue,
+    index,
+    oldLayer: Number.isFinite(Number(cue?.layer)) ? Math.round(Number(cue.layer)) : 0,
+  })).sort((a, b) => (
+    a.oldLayer - b.oldLayer
+    || (Number(a.cue?.startMs) || 0) - (Number(b.cue?.startMs) || 0)
+    || (Number(a.cue?.endMs) || 0) - (Number(b.cue?.endMs) || 0)
+    || String(a.cue?.id ?? '').localeCompare(String(b.cue?.id ?? ''))
+    || a.index - b.index
+  ));
+  const laneEnds = [];
+  const tracks = Array(list.length).fill(0);
+  for (const { cue, index } of sorted) {
+    const start = Number(cue?.startMs) || 0;
+    const end = Number(cue?.endMs) || 0;
+    let lane = laneEnds.findIndex((laneEnd) => laneEnd <= start + 1);
+    if (lane === -1) {
+      lane = laneEnds.length;
+      laneEnds.push(end);
+    } else {
+      laneEnds[lane] = end;
+    }
+    tracks[index] = lane % CUE_TRACK_COUNT;
+  }
+  return tracks;
 }
 
 export function defaultCuePosition(style) {

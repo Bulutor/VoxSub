@@ -76,12 +76,24 @@ test('timeline dragging respects its lower/upper bounds and keeps the main pane 
   assert.equal(computeEditorLayout(grown, { mainWidth: 1200, workspaceHeight }).timelineHeight, 290);
   const max = withEditorTimelineHeight(EDITOR_LAYOUT_DEFAULTS, start, 5000);
   const maxEffective = computeEditorLayout(max, { mainWidth: 1200, workspaceHeight });
-  assert.equal(maxEffective.timelineHeight, EDITOR_LAYOUT_LIMITS.maxTimelineHeight);
+  const expectedMax = Math.min(
+    EDITOR_LAYOUT_LIMITS.maxTimelineHeight,
+    start.availableHeight - EDITOR_LAYOUT_LIMITS.minMainHeight,
+  );
+  assert.equal(expectedMax, 443);
+  assert.equal(maxEffective.timelineHeight, expectedMax);
   assert.equal(maxEffective.timelineHeight, start.timelineMax);
-  assert.equal(maxEffective.mainHeight, start.availableHeight - EDITOR_LAYOUT_LIMITS.maxTimelineHeight);
+  assert.equal(maxEffective.mainHeight, start.availableHeight - expectedMax);
   const min = withEditorTimelineHeight(EDITOR_LAYOUT_DEFAULTS, start, -1000);
   const minEffective = computeEditorLayout(min, { mainWidth: 1200, workspaceHeight });
   assert.equal(minEffective.timelineHeight, EDITOR_LAYOUT_LIMITS.minTimelineHeight);
+  const tall = computeEditorLayout(EDITOR_LAYOUT_DEFAULTS, { mainWidth: 1200, workspaceHeight: 900 });
+  const tallMax = computeEditorLayout(
+    withEditorTimelineHeight(EDITOR_LAYOUT_DEFAULTS, tall, 5000),
+    { mainWidth: 1200, workspaceHeight: 900 },
+  );
+  assert.equal(tallMax.timelineHeight, EDITOR_LAYOUT_LIMITS.maxTimelineHeight);
+  assert.equal(tallMax.timelineHeight, 520);
 
   // A short workspace clamps the effective height without destroying the
   // user's preferred value for when the window becomes taller again.

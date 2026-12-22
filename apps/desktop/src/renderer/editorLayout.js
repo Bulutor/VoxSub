@@ -19,7 +19,7 @@ export const EDITOR_LAYOUT_LIMITS = Object.freeze({
   minRightWidth: 380,
   minTimelineHeight: 192,
   minMainHeight: 250,
-  maxTimelineHeight: 300,
+  maxTimelineHeight: 520,
   minRatio: 0.1,
   maxRatio: 0.9,
   minPreferredTimeline: 100,

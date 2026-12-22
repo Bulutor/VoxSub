@@ -5,13 +5,11 @@ import { formatClock, formatTick } from '../time';
 import {
   TIMELINE_CUE_HEIGHT as CUE_HEIGHT,
   TIMELINE_GROUP_GAP as GROUP_GAP,
-  TIMELINE_MAX_GROUPS as MAX_GROUPS,
   TIMELINE_ROW_GAP as ROW_GAP,
   TIMELINE_RULER_HEIGHT as RULER_HEIGHT,
   TIMELINE_VIDEO_GAP as VIDEO_TRACK_GAP,
   TIMELINE_VIDEO_HEIGHT as VIDEO_TRACK_HEIGHT,
-  assignTimelineLanes,
-  timelineLaneCount,
+  timelineTrackGroups,
 } from '../timelineLayout';
 import {
   NUDGE_STEP_MS,
@@ -21,6 +19,7 @@ import {
   timingGaps,
 } from '../subtitleTiming';
 import { minorTickStep, tickStep } from '../timelineRuler';
+import { normalizeCueLayer } from '../../../../../packages/translator-core/src/subtitle-style.mjs';
 
 const CUE_INSET = 1;
 const ZOOM_MIN = 1;
@@ -116,16 +115,7 @@ export default function EditorTimeline({
   const pxPerMs = zoom / 1000;
   const baseWidth = Math.max(600, totalMs * pxPerMs + 60);
   const width = baseWidth + pagingTail;
-  const lanes = useMemo(() => assignTimelineLanes(cues, { maxGroups: MAX_GROUPS }), [cues]);
-  const laneCount = useMemo(() => timelineLaneCount(lanes, MAX_GROUPS), [lanes]);
-  const laneCues = useMemo(() => {
-    const groups = Array.from({ length: laneCount }, () => []);
-    cues.forEach((cue, index) => {
-      groups[lanes.get(cue.id) ?? 0].push({ cue, index });
-    });
-    for (const group of groups) group.sort((a, b) => a.cue.startMs - b.cue.startMs);
-    return groups;
-  }, [cues, lanes, laneCount]);
+  const laneCues = useMemo(() => timelineTrackGroups(cues), [cues]);
   const clipWidth = hasVideoTrack ? Math.max(2, durationMs * pxPerMs) : 0;
   const videoTileCount = hasVideoTrack && thumbnailState.status === 'ready'
     ? Math.ceil(clipWidth / VIDEO_TILE_WIDTH)
@@ -166,10 +156,10 @@ export default function EditorTimeline({
   }, [cues]);
 
   useEffect(() => {
-    if (!selectedId || centerFollow) return;
+    if (!selectedId || centerFollow || cueMenu) return;
     const el = scrollRef.current?.querySelector(`[data-cue="${selectedId}"]`);
     if (el) el.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-  }, [selectedId, revealTick]);
+  }, [cueMenu, selectedId, revealTick]);
 
   useEffect(() => {
     if (!centerFollow) return;
@@ -618,10 +608,11 @@ export default function EditorTimeline({
             ))}
           </div>
           <div className="ed-lanes" style={{ paddingTop: RULER_HEIGHT }}>
-            {laneCues.map((groupCues, lane) => (
+            {laneCues.map(({ layer: trackLayer, items: groupCues }, lane) => (
               <div
-                key={`group-${lane}`}
+                key={`track-${trackLayer}`}
                 className="ed-cue-group"
+                data-track-layer={trackLayer}
                 style={{ marginBottom: lane === laneCues.length - 1 ? 0 : GROUP_GAP }}
               >
                 {['source', 'target'].map((track) => {
@@ -671,7 +662,7 @@ export default function EditorTimeline({
                             onContextMenu={(event) => openCueMenu(event, cue)}
                             onKeyDown={(event) => onCueKeyDown(event, cue)}
                             tabIndex={selectedId === cue.id ? 0 : -1}
-                            title={`${index + 1}. ${sourceText}\n${targetText || t('editor.empty')}\n${t('editor.timelineKeyHint')}`}
+                            title={`${index + 1}. ${sourceText}\n${targetText || t('editor.empty')}\n${t('editor.trackNumber', { track: normalizeCueLayer(cue.layer) + 1, count: 3 })}\n${t('editor.timelineKeyHint')}`}
                           >
                             <span data-handle="start" className="ed-cue-handle start" />
                             {isSource && showNumber && <b className="ed-cue-number mono">{index + 1}</b>}
@@ -739,7 +730,7 @@ export default function EditorTimeline({
           )}
           <div
             className={`ed-playhead${playheadLocked ? ' locked' : ''}`}
-            style={{ left: Math.max(0, currentMs * pxPerMs) }}
+            style={{ transform: `translate3d(${Math.max(0, currentMs * pxPerMs)}px, 0, 0)` }}
             role="slider"
             aria-label={t('editor.timeline')}
             title={t(playheadLocked ? 'editor.unlockPlayheadHint' : 'editor.lockPlayheadHint')}
