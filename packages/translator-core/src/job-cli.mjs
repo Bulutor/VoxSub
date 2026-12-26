@@ -52,7 +52,7 @@ function parseArgs(argv) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log('node src/job-cli.mjs --input video.mp4 --target zh [--source auto] [--burn hard|soft] [--encoder auto|cpu|gpu] [--style landscape|vertical|movie] [--draft-model id] [--review-model auto|off|id] [--review off|flagged|all] [--keep-alive 2h] [--asr-persistent] [--no-gap-fill] [--glossary "原词=译词"] [--bilingual]');
+    console.log('node src/job-cli.mjs --input video.mp4 --target zh [--source auto|code] [--burn hard|soft] [--encoder auto|cpu|gpu] [--style landscape|vertical|movie] [--draft-model id] [--review-model auto|off|id] [--review off|flagged|all] [--keep-alive 2h] [--asr-persistent] [--no-gap-fill] [--glossary "原词=译词"] [--bilingual]');
     return;
   }
   if (!args.input || !args.target) throw new Error('--input and --target are required');

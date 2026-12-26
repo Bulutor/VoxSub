@@ -266,7 +266,9 @@
     "direction": "{{source}} → {{target}}",
     "percent": "{{percent}}%",
     "warnings": "Warnings: {{warnings}}",
-    "reviewSummary": "{{total}} cues · {{empty}} empty · {{flagged}} need attention"
+    "reviewSummary": "{{total}} cues · {{empty}} empty · {{flagged}} need attention",
+    "experimental": "Experimental",
+    "experimentalHint": "This source language is not quality-verified: the generic prompt path is used and automatic review may be skipped."
   },
   "artifact": {
     "original_with_subtitles_video": "Original subtitle video",

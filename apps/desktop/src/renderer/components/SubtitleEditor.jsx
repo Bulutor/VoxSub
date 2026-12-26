@@ -17,6 +17,7 @@ import VideoRateMenu from './VideoRateMenu';
 import ExportArtifactsDialog from './ExportArtifactsDialog';
 import ShortcutGuideModal from './ShortcutGuideModal';
 import { formatClock, parseClock } from '../time';
+import { languageLabel } from '../languageNames';
 import {
   findAvailableCueTrack,
   findInsertionSlot,
@@ -240,7 +241,7 @@ const EditorRow = React.memo(function EditorRow({
 });
 
 export default function SubtitleEditor({ jobId, onClose, onExported, registerFlush }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [doc, setDoc] = useState(null);
   const [cues, setCues] = useState([]);
   const [style, setStyle] = useState(null);
@@ -1267,8 +1268,8 @@ export default function SubtitleEditor({ jobId, onClose, onExported, registerFlu
           <div className={`ed-save ${dirty ? 'dirty' : ''}`}>{saveLabel}</div>
           <div className="ed-actions">
             <span className="ed-direction">{t('editor.direction', {
-              source: t(`lang.${doc?.sourceLang || 'auto'}`),
-              target: t(`lang.${doc?.targetLang || 'zh'}`),
+              source: languageLabel(doc?.sourceLang || 'auto', t, i18n.language),
+              target: languageLabel(doc?.targetLang || 'zh', t, i18n.language),
             })}</span>
             <button
               className="btn small ghost ed-glossary"

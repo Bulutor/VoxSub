@@ -266,7 +266,9 @@
     "direction": "{{source}} → {{target}}",
     "percent": "{{percent}}%",
     "warnings": "警告：{{warnings}}",
-    "reviewSummary": "{{total}} 条字幕 · {{empty}} 条空译 · {{flagged}} 条待处理"
+    "reviewSummary": "{{total}} 条字幕 · {{empty}} 条空译 · {{flagged}} 条待处理",
+    "experimental": "实验性",
+    "experimentalHint": "源语言未经翻译质量验证；本次使用通用提示词，自动复核可能已跳过。"
   },
   "artifact": {
     "original_with_subtitles_video": "原语言字幕视频",

@@ -266,7 +266,9 @@
     "direction": "{{source}} → {{target}}",
     "percent": "{{percent}}%",
     "warnings": "คำเตือน: {{warnings}}",
-    "reviewSummary": "{{total}} คำบรรยาย · ว่าง {{empty}} · ต้องตรวจ {{flagged}}"
+    "reviewSummary": "{{total}} คำบรรยาย · ว่าง {{empty}} · ต้องตรวจ {{flagged}}",
+    "experimental": "ทดลอง",
+    "experimentalHint": "ภาษาต้นทางนี้ยังไม่ได้รับการยืนยันคุณภาพ ระบบจะใช้พรอมต์ทั่วไปและอาจข้ามการตรวจทานอัตโนมัติ"
   },
   "artifact": {
     "original_with_subtitles_video": "วิดีโอคำบรรยายต้นฉบับ",

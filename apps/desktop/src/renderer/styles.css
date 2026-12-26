@@ -367,6 +367,7 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-s
 .badge.canceling { color: var(--warning); border-color: rgba(245, 158, 11, 0.3); }
 .badge.done { color: var(--success); border-color: rgba(52, 211, 153, 0.3); }
 .badge.failed { color: var(--danger); border-color: rgba(248, 113, 113, 0.3); }
+.badge.experimental { color: var(--warning); border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); }
 .job-status { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
 .progress-row { display: flex; align-items: center; gap: 9px; margin-top: 11px; }

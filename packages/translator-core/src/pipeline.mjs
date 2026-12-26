@@ -1,7 +1,6 @@
 /** Translation pipeline: draft model -> validation -> optional review model. */
 
 import {
-  LANGS,
   DEFAULT_DRAFT_MODEL,
   DEFAULT_REVIEW_MODEL,
   DEFAULT_KEEP_ALIVE,
@@ -10,6 +9,7 @@ import {
   profileForModel,
   resolveReviewProfile,
 } from './config.mjs';
+import { languageInfo } from './languages.mjs';
 import { chat, generate } from './ollama.mjs';
 import { protectTags, restoreTags } from './tags.mjs';
 import { validateCue, isHardFailure, countFlags } from './validate.mjs';
@@ -113,7 +113,7 @@ export function buildJudgeBatches(items, maxItems = 4, maxChars = 2600) {
 export function judgeMessages(batch, sourceLang, targetLang) {
   const system = [
     'You are a meticulous bilingual subtitle quality judge.',
-    `The source language is ${LANGS[sourceLang].name}; the target language is ${LANGS[targetLang].name}.`,
+    `The source language is ${languageInfo(sourceLang)?.name ?? sourceLang}; the target language is ${languageInfo(targetLang)?.name ?? targetLang}.`,
     'For each item, use SOURCE as the only authority and compare CANDIDATE with SOURCE.',
     'candidate_ok: CANDIDATE faithfully conveys the source meaning, including numbers, negation, names and tone. Different but equivalent wording from DRAFT is fine; do not require lexical similarity.',
     'candidate_bad: CANDIDATE omits, adds or contradicts meaning, drifts to an unrelated topic, leaks an explanation/answer about the task, or is otherwise unfaithful to SOURCE.',
@@ -196,7 +196,7 @@ function languageRules(sourceLang, targetLang) {
 function batchSystem(sourceLang, targetLang, n, glossary = []) {
   return [
     'You are a professional subtitle translator.',
-    `Translate each numbered ${LANGS[sourceLang].name} cue into ${LANGS[targetLang].name}.`,
+    `Translate each numbered ${languageInfo(sourceLang)?.name ?? sourceLang} cue into ${languageInfo(targetLang)?.name ?? targetLang}.`,
     'Keep the meaning, tone, names, numbers and units. Do not merge or split cues.',
     'Every cue must receive a non-empty translation. Never skip a cue and never return "".',
     'Keep terminology consistent across cues: the same source term must use the same translation.',
@@ -357,7 +357,7 @@ async function translateSingleChat({ base, profile, item, sourceLang, targetLang
 }
 
 function hyOfficialPrompt(item, context, sourceLang, targetLang, glossary = []) {
-  const target = LANGS[targetLang];
+  const target = languageInfo(targetLang);
   const targetName = targetLang === 'zh' ? '中文' : target.native;
   const termBlock = glossary.length
     ? `参考下面的翻译：\n${glossary.map((entry) => `${entry.source} 翻译成 ${entry.target}`).join('\n')}`
@@ -387,7 +387,7 @@ function hyOfficialPrompt(item, context, sourceLang, targetLang, glossary = []) 
 
 function hyPrompt(item, context, sourceLang, targetLang, glossary = [], style = 'legacy') {
   if (style === 'official') return hyOfficialPrompt(item, context, sourceLang, targetLang, glossary);
-  const target = LANGS[targetLang];
+  const target = languageInfo(targetLang);
   if (targetLang === 'zh') {
     const terms = glossaryInstruction(glossary, 'zh');
     if (context) {
@@ -407,8 +407,8 @@ function hyPrompt(item, context, sourceLang, targetLang, glossary = [], style = 
 }
 
 function translateGemmaPrompt(item, sourceLang, targetLang, glossary = []) {
-  const source = LANGS[sourceLang];
-  const target = LANGS[targetLang];
+  const source = languageInfo(sourceLang);
+  const target = languageInfo(targetLang);
   const lines = [
     `You are a professional ${source.name} (${source.code}) to ${target.name} (${target.code}) translator.`,
     `Your goal is to accurately convey the meaning and nuances of the original ${source.name} text while adhering to ${target.name} grammar, vocabulary, and cultural sensitivities.`,
@@ -426,7 +426,7 @@ function translateGemmaPrompt(item, sourceLang, targetLang, glossary = []) {
 }
 
 function genericPlainPrompt(item, context, sourceLang, targetLang, glossary = []) {
-  const target = LANGS[targetLang];
+  const target = languageInfo(targetLang);
   const terms = glossaryInstruction(glossary, 'en');
   if (context) {
     return `${terms ? `${terms}\n` : ''}${context}\nUsing the context above, translate the following segment into ${target.name}. Output only the translation, no explanations.\n\n${item.protected.text}`;
@@ -530,6 +530,12 @@ export async function translateCues({
   onJudgeStart = null,
 }) {
   throwIfAborted(signal);
+  const sourceInfo = languageInfo(sourceLang);
+  if (!sourceInfo) throw new Error(`unsupported source language: ${sourceLang}`);
+  const targetInfo = languageInfo(targetLang);
+  if (!targetInfo?.verified) throw new Error(`unsupported target language: ${targetLang}`);
+  sourceLang = sourceInfo.id;
+  targetLang = targetInfo.id;
   if (sourceLang === targetLang) throw new Error('source and target languages are identical');
   const glossaryEntries = Array.isArray(glossary) ? glossary : parseGlossary(glossary);
   const draftProfile = profileForModel(draftModel);

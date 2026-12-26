@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { languageLabel } from '../languageNames';
 
 function basename(filePath) {
   return String(filePath ?? '').split(/[\\/]/).pop() || '';
@@ -16,14 +17,14 @@ function stateClass(state) {
 }
 
 export default function JobCard({ job, onOpen, onPreview, onCancel, onRemove, onEdit, onExport, onRetry }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [confirming, setConfirming] = useState(false);
   useEffect(() => {
     if (!confirming) return undefined;
     const timer = setTimeout(() => setConfirming(false), 4000);
     return () => clearTimeout(timer);
   }, [confirming]);
-  const source = job.options?.sourceLang ?? 'auto';
+  const source = job.result?.sourceLang ?? job.options?.sourceLang ?? 'auto';
   const target = job.options?.targetLang ?? '';
   const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
   const stateText = t(`state.${job.state}`, { defaultValue: job.state });
@@ -61,11 +62,19 @@ export default function JobCard({ job, onOpen, onPreview, onCancel, onRemove, on
         <div className="job-main">
           <div className="job-name" title={job.options?.input}>{basename(job.options?.input)}</div>
           <div className="job-meta">
-            <span>{t('job.direction', { source: t(`lang.${source}`), target: t(`lang.${target}`) })}</span>
+            <span>{t('job.direction', {
+              source: languageLabel(source, t, i18n.language),
+              target: languageLabel(target, t, i18n.language),
+            })}</span>
           </div>
         </div>
         <div className="job-status">
           <span className={`badge ${stateClass(job.state)}`}>{stateText}</span>
+          {job.result?.experimental && (
+            <span className="badge experimental" title={t('job.experimentalHint')}>
+              {t('job.experimental')}
+            </span>
+          )}
           {['queued', 'running', 'canceling', 'exporting'].includes(job.state) && (
             <button
               className="btn small"

@@ -13,6 +13,7 @@
 VoxSub is a Windows desktop subtitle tool for creators: import a video, reuse embedded text subtitles or transcribe speech locally, draft and review the translation, refine it in a cue-by-cue editor, then export only the outputs you need. Video, subtitles and model inference stay on your machine — **your videos are never uploaded**.
 
 - **Local first**: recognition, translation, review and rendering run on your computer, with no telemetry; content leaves your machine only when you manually give an AI chat check package to an external service.
+- **Tiered source-language support**: Chinese, Thai, Japanese, Korean and English keep dedicated prompts and quality tuning; other source languages identified by ASR can use an experimental generic translation path.
 - **A subtitle editor built for creators**: cue-level editing, live preview, a three-track timeline, resizable panes, independent source/translation styles, per-cue positioning and a complete shortcut reference.
 - **Export what you need**: translated hard/soft-subtitle video, original-language subtitled video, bilingual hard-subtitle video, and original/translated/bilingual SRT.
 
@@ -78,9 +79,9 @@ The wizard sets `OLLAMA_MODELS`, `VOXSUB_ASR_MODEL_DIR`, `VOXSUB_QWEN_ASR_MODEL_
 | Control | What it does / recommendation |
 |---|---|
 | Duration presets | Under 1 min / 1–5 / 5–10 / 10–30 / 30+ minutes. Every preset applies the same quality-first setup: Qwen3.5 4B draft, quality-spot-check review with the automatic reviewer, the best downloaded ASR, hard subtitles, auto encoder, landscape style and auto ASR device. You can still change each option afterwards. |
-| Source / target language | Auto / Chinese / Thai / Japanese / Korean / English. Auto source runs an audio language preflight on the first 30 seconds (it blocks early only when confidence ≥0.8) and checks again against the actual subtitle/ASR result. With an **embedded text subtitle**, detection uses the writing script, so Japanese written only in kanji can be taken for Chinese — select the source language manually. |
+| Source / target language | In the desktop app, source can be Auto / Chinese / Thai / Japanese / Korean / English; targets are those five. Auto source runs a 30-second audio preflight (blocking early only when confidence ≥0.8) and is checked again against the actual subtitle/ASR result. See [Experimental source languages](#experimental-source-languages) for verified versus experimental handling. |
 | Draft model | **Qwen3.5 4B** by default. The model button lists installed Ollama models with tag, size and notes, and lets you switch. |
-| Review model | **Auto** by default: once the source language is known, supported pairs use **HY-MT1.5 7B**; pick another installed model if you prefer, or turn review off. |
+| Review model | **Auto** by default: resolves **HY-MT1.5 7B** only for directions between the five verified languages; pick another installed model or turn review off. |
 | Speech model | **large-v3** by default; small (fast) and medium (balanced) are also available. Only **text subtitle tracks** (such as SRT/ASS/WebVTT/mov_text) are reused; bitmap subtitles such as PGS fall back to ASR. VoxSub picks one usable text track automatically and has no track picker. Qwen3-ASR 1.7B is an optional extra backend; see [Optional backend](#privacy-limits-and-optional-backend). |
 | Review mode | **Quality spot check (recommended)**: every flagged or high-risk cue is reviewed plus a reproducible ~15% time-stratified random sample; **All candidates** is slower; **Off** is fastest. |
 | Subtitle mode | **Hard**: burn the translation into the picture (`02_translated_hardsub.mp4`); **Soft**: mux a switchable subtitle track (`02_translated_softsub.mkv`). |
@@ -90,6 +91,22 @@ The wizard sets `OLLAMA_MODELS`, `VOXSUB_ASR_MODEL_DIR`, `VOXSUB_QWEN_ASR_MODEL_
 | ASR gap fill | On by default for Faster-Whisper jobs: VAD finds speech not covered by subtitles (missing gaps ≥2 seconds) and re-transcribes only those regions. Better coverage, slightly slower. |
 | Glossary | One `source term=translation` per line (`=>` also works). Terms enter draft and review prompts and AI chat check packages generated afterwards. |
 | Performance & preheat | Shows whether draft/review/speech models are loaded; warm the current task, load ASR, release ASR VRAM or refresh status. Ollama keep-alive defaults to 2 h, with 4 h, 8 h or forever available. |
+
+### Experimental source languages
+
+The **verified languages** are Chinese, Thai, Japanese, Korean and English. They keep their tuned prompts, automatic review routing and validation; golden tests lock the default prompts for five representative language pairs, and the experimental bypass does not change them.
+
+**Experimental bypass**: when Source is Auto, the job has no usable embedded text subtitle, and ASR identifies a language outside those five (for example Spanish `es`, French `fr` or Portuguese `pt`), the job no longer fails before translation. It takes the generic translation path instead:
+
+- It uses generic prompts with the actual language name. **Translation quality is not verified or guaranteed**, and targets remain limited to the five verified languages. Source support covers the 100 language codes bundled Faster-Whisper 1.2.1 can return (including the five verified languages); unrecognized codes or codes outside that set are still rejected.
+- After preparation, the job card shows an **Experimental** badge and task warnings, and the editor header shows the normalized source-language name. `00_翻译配置.md` and `manifest.json` record `experimental` and the resolved `sourceLang`.
+- With review model **Auto**, an unverified language pair does not guess a default model: automatic review is skipped with a warning, even when Review mode is not Off. If you explicitly choose a concrete review model and Review mode is not Off, review still runs as selected.
+- Language tags are normalized before subtitle-track matching, ASR and translation: case, region/script variants and common legacy codes map to a base ASR code (`EN` / `en-US` → `en`, `zh-Hans` → `zh`, `pt-BR` → `pt`, `spa` → `es`). Valid variants of the five verified languages stay on the original tuned path and keep automatic review.
+- **The desktop entry point is Auto + ASR only**: the source dropdown offers no language outside the five and there is no “force ASR” switch. An **embedded text subtitle** is preferred when present, and its automatic detection uses writing scripts for the five verified languages only. Other text can be misclassified as one of them (Latin-script Spanish is treated as English) and does not enter the experimental bypass. For such files, specify the source explicitly with the core CLI's `--source <code>` (`job-cli` supports it too; make sure the right subtitle track is chosen), or import a copy with the embedded text track removed so ASR identifies the language.
+
+![Experimental source-language job](docs/readme/13-experimental-language-zh.png)
+
+**Figure 13 — Experimental source-language job (test-data illustration).** After ASR identifies Spanish, the job card shows “Spanish → Chinese”, an “Experimental” badge, and warnings about the generic prompt path and skipped automatic review. Screenshots show the Simplified Chinese UI.
 
 **How does review change the draft?** A review candidate replaces the draft only when it passes validation, **removes existing flags and adds no flags**. Other differences keep the draft and, when the rewrite is substantially different, mark it for human review. For unflagged but substantially rewritten candidates, enabled review also runs a semantic judge with the current batch-JSON draft model by default: `candidate_ok` clears only the conflict flag without rewriting the translation, while `candidate_bad` / `uncertain` keep the human-review flag. Review therefore adds one or more inference passes; an 8 GB GPU usually cannot keep Qwen3.5 4B and HY-MT1.5 7B resident together, so the job swaps models in stages.
 
@@ -222,7 +239,7 @@ Developer notes: [desktop development guide](apps/desktop/README.md); translatio
 - **VRAM**: an 8 GB GPU usually cannot hold Qwen3.5 4B and HY-MT1.5 7B together. Jobs load them in stages, and review/semantic judgment may load the draft model again. Use “Performance & preheat” to warm, refresh or release ASR VRAM.
 - **Hard subtitles are slower**: they require re-encoding the entire video; soft subtitles only mux a subtitle track. Auto/GPU encoding may fall back to libx264, so encoding can end up on the CPU.
 - **Platform and signing**: only a Windows x64 installer is provided for now, and it is not code-signed.
-- **Language boundaries**: auto-detection for embedded text subtitles uses the writing system, so kanji-only Japanese can be taken for Chinese. There is no subtitle-track picker, and bitmap subtitles fall back to ASR. Select Japanese explicitly when needed.
+- **Language boundaries**: embedded text subtitles are auto-detected from writing scripts (five verified languages only; kanji-only Japanese can be taken for Chinese, while Latin-script Spanish can be taken for English), and bitmap subtitles fall back to ASR. There is no subtitle-track picker. See [Experimental source languages](#experimental-source-languages) for entry points, review behaviour and the unverified-quality limits of other source languages.
 
 ### Optional: Qwen3-ASR 1.7B
 

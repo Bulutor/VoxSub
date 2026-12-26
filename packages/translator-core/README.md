@@ -31,13 +31,23 @@ SRT/视频
 `translateCues({ draftModel, reviewModel, reviewMode, keepAlive, reviewSampleRate, reviewSampleSeed, reviewStratumMs })`：
 - `draftModel` 可以是 id 或完整 Ollama tag；
 - `draftModel` 的 `mode=plain-per-cue` 时按单条纯文本 `/api/generate`（HY-MT、TranslateGemma），否则走批量 JSON `/api/chat`；
-- `reviewModel=auto` 对所有受支持语言对先解析为 HY-MT；`off` 关闭；其他值作为显式复核模型；识别出源语言之前（`sourceLang=auto`）不预热复核模型；
+- `reviewModel=auto` 只对五种已验证语言对先解析为 HY-MT；`off` 关闭；其他值作为显式复核模型；识别出源语言之前（`sourceLang=auto`）不预热复核模型；
 - `reviewMode=flagged` 是质量抽检：有校验标记或高风险信号的条目 100% 送复核，其余按开始时间每 5 分钟分层、可复现随机抽检 15%（`reviewSampleRate`，默认 0.15；`reviewSampleSeed`/`reviewStratumMs` 可覆盖）；`all` 送所有条目；`off` 关闭；
 - 复核候选重新执行同样的校验：必须无硬失败、无新增 flag、且比初稿少 flag 才会替换初稿；无校验命中但候选与初稿相似度低于 0.6 时保留初稿并加 `review_conflict`；结果、原因、相似度、候选文本写入每条 cue 的 `review` 字段，`summary.reviewPolicy` 记录覆盖数和抽样种子；
 - `keepAlive` 默认 `2h`，桌面端可切 4h/8h/永久；
 - 未知 tag 会得到安全的 `chat-json` 兜底 profile，不会直接崩。
 
 `runJob({ asrPersistent: true })` 会复用常驻 ASR 进程；模型默认保留 10 分钟，`releaseAsrSession()` 可手动卸载，`disposeAsrSession()` 在进程退出时调用。每次 ASR 前会先卸载驻留的 Ollama 翻译模型（否则上一条任务的 HY-MT 2h 保活会占住显存，导致下一条 large-v3 加载 OOM，已在 24 条试点中复现并修复）。抽检是 HY-MT 或估算显存超过 6.8 GB 时，任务会在预热翻译模型前自动释放 ASR。常驻 worker 的 ready/请求超时会丢弃并终止旧进程、下一请求自动重启；取消会立即拒绝本次请求并杀掉进程树，Qwen 临时目录由 Node 在子进程关闭后清理。
+
+## 语言分层：已验证 + 实验性旁路
+
+- `config.mjs` 的 `LANGS` / `SUPPORTED_LANGS` 仍是原来五种（`zh` / `th` / `ja` / `ko` / `en`）**已验证**语言；不新增按语种硬编码的提示词或界面文案，只增加通用的“实验性”徽标与提示。`REVIEW_BY_PAIR` 未扩展。
+- `languages.mjs` 的 `ASR_LANGUAGE_CODES` 对齐随包 Faster-Whisper 1.2.1 的 100 个返回代码，作为“ASR 能识别”的能力范围；`Intl.Locale` / `Intl.DisplayNames` 只负责标签归一和显示名，不再决定语言是否可翻译。`languageInfo(value)` 返回 `{ id, code, name, native, verified }`：`id` 是后续管线使用的规范 ASR 代码，已验证语言的 `code` 保持原 `LANGS` 值以锁定提示词，实验性语言保留归一后的显示 tag（如 `pt-BR` → `id: pt`、`name: Brazilian Portuguese`）。ICU 暂缺的 `ba` / `bo` 有名称回退；`und`、`mul`、`zxx` 与未知/畸形代码返回 `null`。
+- 语言标签在 `cli.mjs`、`prepareJob`、`translateCues` 入口归一化到 `id`（不分大小写、地区/文字变体与旧别名，如 `EN` / `en-US` → `en`，`zh-Hans` → `zh`，`pt-BR` → `pt`，`spa` → `es`，`jv` → `jw`）；已验证语言的变体仍进入相同提示词、自动复核映射与同语种校验。`prepareJob` 把规范代码传给 ASR 和字幕轨匹配；`translateCues` 还要求目标为五种已验证语言之一。
+- 视频的 `sourceLang=auto` 在 ASR 识别后取规范化 `sourceLang`；识别结果不在已验证五种内时进入通用旁路：同一套提示词模板 + 动态语言名，写入实验性警告，`prepared.experimental=true`。`prepareJob`、`exportJob`（结果与 manifest）、配置 md 都带该标记；CLI / `job-cli` 可用 `--source <code>` 显式指定实验性源语言，桌面端则将结果归一为 `sourceLang` 后显示本地化名称和“实验性”徽标。
+- 实验性源语言的 `reviewModel=auto` 解析为空时不再报 “no review model resolved”，而是**跳过自动复核并追加警告**；`reviewMode=off` 仍完全跳过复核，显式指定 `reviewModel`（如 `hy-mt-7b`）且复核方式不是 `off` 时仍会复核。目标语言仍只接受已验证的五种。
+- 为五个代表语言对保存了默认 Qwen 系统提示词逐字快照（`test/fixtures/pipeline-prompts-golden.json`，覆盖 `zh→en` 与四种语言到 `zh`），并由 `pipeline.test.mjs` 用大写源/目标标签验证归一化后提示词仍逐字相同。
+- 内嵌文本字幕的 `detectLanguage()` 仍是原五种文字脚本检测（西语等拉丁文字会被当英语）；有内嵌文本轨时会优先使用它，不会自动改走 ASR。桌面端无法手选非五种源语言，显式 `--source es` 等入口属于核心 CLI / `job-cli`；选择内嵌轨时需确保轨标签与指定语言匹配。CLI 的 `--dry-run` 仅支持 SRT，规则相同。
 
 ## 依赖
 
@@ -121,7 +131,7 @@ const result = await exportJob(prepared.jobDir, { allowEmpty: false });
 
 - 同一批绝不混不同目标语言；任务一次只处理一个方向。
 - 专用翻译模型不硬套 JSON；HY-MT 走纯文本单条。
-- 自动语种识别：视频用 Whisper，SRT 用文字脚本；日文纯汉字会判中文，需 `--source ja`。
+- 自动语种识别：视频用 Whisper（识别出的代码可直接进入语言分层解析）；SRT/内嵌文本仍用五种文字脚本；日文纯汉字会判中文，需 `--source ja`。
 - 断行是规则算法，不是 LLM；泰语用 `Intl.Segmenter`，CJK 做基本禁则。
 - 空译不允许进入成品：批量缺条会重试，单条再重试一次更高温度 + 纯文本回退；仍空则填源文并标记，交给校准页处理。
 - 校准稿 `translation.json` 是导出唯一来源；`translation.machine.json` 只用于差异统计，绝不参与导出。
@@ -137,7 +147,7 @@ const result = await exportJob(prepared.jobDir, { allowEmpty: false });
 npm test -- --test-concurrency=1
 ```
 
-测试覆盖 SRT/时间戳、5 语种识别、标签、布局、FFmpeg 探测/软封装/硬烧录/编码器/abort、队列持久化/取消/待校准/导出/删除目录、样式、翻译校验、模型 profile、校准稿存储与差异、ASR 重叠裁剪、空译重试与回退（本地假 Ollama）、ASR 常驻会话的 ready 超时恢复/取消回收/UTF-8 解码/Qwen 临时目录清理（假 worker）、8 方向复核路由、候选裁决/拒绝/冲突、分层抽样、确定性校验、HY-MT 初翻协议、预设、复核审计持久化、跨文字长度阈值与 flag 比较，以及桌面端三轨时间轴、逐条位置/样式、快捷键、多语言文案、导出选择与任务目录命名。以实际测试命令输出为准。
+测试覆盖 SRT/时间戳、5 语种识别、标签、布局、FFmpeg 探测/软封装/硬烧录/编码器/abort、队列持久化/取消/待校准/导出/删除目录、样式、翻译校验、模型 profile、校准稿存储与差异、ASR 重叠裁剪、空译重试与回退（本地假 Ollama）、ASR 常驻会话的 ready 超时恢复/取消回收/UTF-8 解码/Qwen 临时目录清理（假 worker）、8 方向复核路由、候选裁决/拒绝/冲突、分层抽样、确定性校验、HY-MT 初翻协议、预设、复核审计持久化、跨文字长度阈值与 flag 比较、语言分层/大小写与地区别名归一/实验性旁路/自动复核跳过与显式复核/默认提示词 golden 快照/导出实验性标记/桌面非五种语言名称回退，以及桌面端三轨时间轴、逐条位置/样式、快捷键、多语言文案、导出选择与任务目录命名。以实际测试命令输出为准。
 
 ## 2026-12-18 P0 24 条试点结论摘要
 

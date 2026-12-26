@@ -22,8 +22,6 @@ import {
   runFfmpeg,
 } from './ffmpeg.mjs';
 import {
-  LANGS,
-  SUPPORTED_LANGS,
   DEFAULT_DRAFT_MODEL,
   DEFAULT_REVIEW_MODEL,
   REVIEW_MODEL_OFF,
@@ -34,6 +32,7 @@ import {
   profileForModel,
   resolveReviewProfile,
 } from './config.mjs';
+import { languageInfo } from './languages.mjs';
 import { generate, ps, unloadModel } from './ollama.mjs';
 import { releaseAsrSession, getAsrStatus } from './asr.mjs';
 import {
@@ -63,17 +62,10 @@ function throwIfAborted(signal) {
   throw err;
 }
 
-const LANG_TAGS = {
-  zh: ['zh', 'zho', 'chi', 'cmn', 'zh-hans', 'zh-cn'],
-  th: ['th', 'tha'],
-  ja: ['ja', 'jpn'],
-  ko: ['ko', 'kor'],
-  en: ['en', 'eng'],
-};
-
 function tagMatches(tag, lang) {
-  const t = String(tag ?? '').toLowerCase();
-  return LANG_TAGS[lang].some((x) => t === x || t.startsWith(`${x}-`));
+  const tagInfo = languageInfo(tag);
+  const langInfo = languageInfo(lang);
+  return Boolean(tagInfo && langInfo && tagInfo.id === langInfo.id);
 }
 
 function jobStamp(date = new Date()) {
@@ -184,8 +176,8 @@ function buildConfigMarkdown(ctx) {
     jobId, createdAt, input, sourceLang, targetLang, subtitleSource, reviewMode, requestedReview,
     draftProfile, reviewProfile, asr, glossary, warnings, options, reviewPolicy,
   } = prepared;
-  const source = LANGS[sourceLang];
-  const target = LANGS[targetLang];
+  const source = languageInfo(sourceLang);
+  const target = languageInfo(targetLang);
   const review = reviewProfile
     ? `${reviewProfile.label}（${modelTag(reviewProfile)}）`
     : '关闭';
@@ -262,6 +254,7 @@ function buildConfigMarkdown(ctx) {
     `| 导出时间 | ${mdCell(exportedAt)} |`,
     `| 输入文件 | \`${mdCell(input)}\` |`,
     `| 源语言 → 目标语言 | ${source?.native || sourceLang}（${sourceLang}） → ${target?.native || targetLang}（${targetLang}） |`,
+    ...(prepared.experimental ? ['| 语言级别 | 实验性源语言：通用提示词，未经质量验证 |'] : []),
     `| 字幕来源 | ${SUBTITLE_SOURCE_LABELS[subtitleSource] || subtitleSource} |`,
     `| 字幕方式 | ${options.burnMode === 'soft' ? '软字幕' : '硬字幕'} |`,
     `| 视频编码器 | ${encodedHardVideo ? (encoder || '—') : '—（本次未压制硬字幕视频）'} |`,
@@ -476,8 +469,15 @@ export async function prepareJob(opts, context = {}) {
   throwIfAborted(signal);
   const input = path.resolve(opts.input);
   if (!fs.existsSync(input)) throw new Error(`input not found: ${input}`);
-  const targetLang = opts.targetLang;
-  if (!SUPPORTED_LANGS.includes(targetLang)) throw new Error(`unsupported target: ${targetLang}`);
+  const targetInfo = languageInfo(opts.targetLang);
+  if (!targetInfo?.verified) throw new Error(`unsupported target: ${opts.targetLang}`);
+  const targetLang = targetInfo.id;
+  let sourceLang = opts.sourceLang ?? 'auto';
+  if (sourceLang !== 'auto') {
+    const requestedSource = languageInfo(sourceLang);
+    if (!requestedSource) throw new Error(`unsupported source language: ${sourceLang}`);
+    sourceLang = requestedSource.id;
+  }
   const outRoot = path.resolve(opts.outRoot ?? 'jobs');
   const { jobId, jobDir } = createUniqueJobDir(outRoot, input);
   const work = path.join(jobDir, 'work');
@@ -508,10 +508,9 @@ export async function prepareJob(opts, context = {}) {
 
   const textSubs = textSubtitleStreams(probeData);
   const bitmapSubs = bitmapSubtitleStreams(probeData);
-  const embedded = chooseSubtitle(textSubs, opts.sourceLang);
+  const embedded = chooseSubtitle(textSubs, sourceLang);
   let originalSrt;
   let subtitleSource;
-  let sourceLang = opts.sourceLang ?? 'auto';
   let asr = null;
   if (sourceLang !== 'auto' && sourceLang === targetLang) {
     throw sameLanguageError(sourceLang, targetLang);
@@ -621,14 +620,24 @@ export async function prepareJob(opts, context = {}) {
   }
 
   throwIfAborted(signal);
-  if (!SUPPORTED_LANGS.includes(sourceLang)) throw new Error(`unsupported source language: ${sourceLang}`);
+  const sourceInfo = languageInfo(sourceLang);
+  if (!sourceInfo) throw new Error(`unsupported source language: ${sourceLang}`);
+  sourceLang = sourceInfo.id;
+  const experimentalSource = !sourceInfo.verified;
   if (sourceLang === targetLang) throw sameLanguageError(sourceLang, targetLang);
+  if (experimentalSource) {
+    warnings.push(`实验性源语言 ${sourceInfo.native}（${sourceLang}）：走通用翻译路径，未经质量验证，译文质量不保证。`);
+  }
 
   if (reviewMode !== 'off') {
     reviewProfile = resolveReviewProfile(sourceLang, targetLang, requestedReview);
   }
   if (reviewMode !== 'off' && !reviewProfile && String(requestedReview) !== REVIEW_MODEL_OFF) {
-    throw new Error(`review is enabled but no review model resolved for ${sourceLang}->${targetLang} (${requestedReview})`);
+    if (experimentalSource) {
+      warnings.push(`实验性源语言未指定复核模型（${requestedReview}），本次已跳过自动复核；如需复核请手动选择复核模型。`);
+    } else {
+      throw new Error(`review is enabled but no review model resolved for ${sourceLang}->${targetLang} (${requestedReview})`);
+    }
   }
 
   let originalCues = parseSrt(fs.readFileSync(originalSrt, 'utf8'));
@@ -776,6 +785,7 @@ export async function prepareJob(opts, context = {}) {
     options: { ...opts, input, outRoot },
     sourceLang,
     targetLang,
+    experimental: experimentalSource,
     subtitleSource,
     durationMs,
     videoHeight: videoStream?.height ?? null,
@@ -816,6 +826,7 @@ export async function prepareJob(opts, context = {}) {
     input,
     sourceLang,
     targetLang,
+    experimental: experimentalSource,
     subtitleSource,
     durationMs,
     translation: {
@@ -1096,6 +1107,7 @@ export async function exportJob(jobDir, context = {}) {
       input,
       sourceLang,
       targetLang,
+      experimental: Boolean(prepared.experimental),
       subtitleSource: prepared.subtitleSource,
       burnMode,
       encoder: hardVideoNeeded ? encoder : null,
@@ -1162,6 +1174,9 @@ export async function exportJob(jobDir, context = {}) {
       exportDir,
       manifest,
       artifacts,
+      sourceLang: manifest.sourceLang,
+      targetLang: manifest.targetLang,
+      experimental: manifest.experimental,
       translation: manifest.translation,
       calibration: manifest.calibration,
     };

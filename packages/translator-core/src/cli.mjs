@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseSrt, serializeSrt } from './srt.mjs';
 import { detectLanguage } from './detect.mjs';
-import { LANGS, SUPPORTED_LANGS, DEFAULT_DRAFT_MODEL, DEFAULT_REVIEW_MODEL, DEFAULT_KEEP_ALIVE, DEFAULT_ASR_MODEL, profileForModel, resolveReviewProfile } from './config.mjs';
+import { DEFAULT_DRAFT_MODEL, DEFAULT_REVIEW_MODEL, DEFAULT_KEEP_ALIVE, DEFAULT_ASR_MODEL, profileForModel, resolveReviewProfile } from './config.mjs';
+import { languageInfo } from './languages.mjs';
 import { translateCues } from './pipeline.mjs';
 import { health, listModels } from './ollama.mjs';
 import { transcribe, isMediaFile } from './asr.mjs';
@@ -55,7 +56,9 @@ function usage() {
     '  node src/cli.mjs --input <file.srt|video> --target <zh|th|ja|ko|en> [options]',
     '',
     'Options:',
-    '  --source <auto|zh|th|ja|ko|en>   default auto (video uses ASR language ID)',
+    '  --source <auto|code>            default auto (video uses ASR language ID). The five verified',
+    '                                  languages keep tuned prompts; any other ASR-supported code uses the',
+    '                                  experimental generic path (quality not guaranteed)',
     '  --review <off|flagged|all>       default flagged',
     '  --draft-model <id|tag>           default qwen3.5-4b',
     '  --review-model <auto|off|id|tag> default auto (HY-MT review for every supported direction)',
@@ -78,10 +81,6 @@ function outputBase(input, outArg) {
   return path.join(outArg, path.basename(input, path.extname(input)));
 }
 
-function validateLanguage(value, label) {
-  if (!SUPPORTED_LANGS.includes(value)) throw new Error(`unsupported ${label}: ${value}`);
-}
-
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
@@ -90,7 +89,9 @@ async function main() {
   }
   if (!args.input) throw new Error('--input is required');
   if (!args.target) throw new Error('--target is required');
-  validateLanguage(args.target, 'target');
+  const targetInfo = languageInfo(args.target);
+  if (!targetInfo?.verified) throw new Error(`unsupported target: ${args.target}`);
+  args.target = targetInfo.id;
   if (!['off', 'flagged', 'all'].includes(args.review)) throw new Error(`invalid --review: ${args.review}`);
 
   const ext = path.extname(args.input).toLowerCase();
@@ -104,6 +105,11 @@ async function main() {
 
   let cues;
   let source = args.source;
+  if (source !== 'auto') {
+    const requestedSource = languageInfo(source);
+    if (!requestedSource) throw new Error(`unsupported source language: ${source}`);
+    source = requestedSource.id;
+  }
   let detection = null;
   let asr = null;
 
@@ -139,7 +145,12 @@ async function main() {
 
   if (args.limit) cues = cues.slice(0, Number(args.limit));
   if (!cues.length) throw new Error('no cues');
-  validateLanguage(source, 'source');
+  const sourceInfo = languageInfo(source);
+  if (!sourceInfo) throw new Error(`unsupported source language: ${source}`);
+  source = sourceInfo.id;
+  if (!sourceInfo.verified) {
+    console.warn(`NOTE: experimental source language ${sourceInfo.name} (${source}); generic prompts, quality not guaranteed.`);
+  }
   if (source === args.target) throw new Error('source and target must differ');
 
   console.log(`input: ${args.input}`);
@@ -156,6 +167,9 @@ async function main() {
   const models = await listModels(args.base);
   const draft = profileForModel(args.draftModel);
   const review = args.review === 'off' ? null : resolveReviewProfile(source, args.target, args.reviewModel);
+  if (args.review !== 'off' && !review && args.reviewModel !== 'off') {
+    console.warn(`NOTE: automatic review is skipped for experimental source ${source}; pass --review-model <model> to enable review.`);
+  }
   const required = [draft.model];
   if (review) required.push(review.model);
   for (const model of required) {

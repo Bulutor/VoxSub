@@ -25,6 +25,7 @@ apps/desktop/
 │     ├─ editorLayout.js                  三栏尺寸、最小边界、夹紧与全局持久化（纯函数，可单测）
 │     ├─ subtitleTiming.js                时间轴留白/重叠/吸附/键盘微调规则（纯函数，可单测）
 │     ├─ timelineLayout.js                字幕条紧凑高度、三轨分配与时间轴内容高度（纯函数，可单测）
+│     ├─ languageNames.js                 五种已验证语言用 locale 标签，其他语言回退 ICU 本地化名称
 │     ├─ locales/{zh,en,th}.json          界面三语
 │     ├─ assets/logo.png                  头部 logo（来自 build/icon.png）
 │     └─ styles.css
@@ -64,6 +65,12 @@ npm run dist:dir   # 仅生成 release/win-unpacked
 - `nsis.oneClick = false`、`allowToChangeInstallationDirectory = true`：用户可自选安装目录。
 - `extraResources` 带 FFmpeg、便携 Python、translator-core；**不带 Ollama 与模型**，由首次使用的运行环境向导按需下载。
 - 当前构建没有代码签名（SmartScreen 会提示）。
+
+## 语言分层与实验性标识
+
+- 语言能力范围集中在 `packages/translator-core/src/languages.mjs`：`ASR_LANGUAGE_CODES` 对齐 Faster-Whisper 1.2.1 的 100 个语言代码，`languageInfo(value)` 返回规范 `id`、显示名、原生名和 `verified`。`Intl.Locale` 与 `Intl.DisplayNames` 只做标签归一/显示，不能决定语言是否可翻；Electron 40 的 ICU 缺 `ba` / `bo` 名称，代码里有名称回退。
+- 任务选项在核心入口统一归一（如 `EN` / `en-US` → `en`、`zh-Hans` → `zh`、`pt-BR` → `pt`、`spa` → `es`）；`prepareJob` 把规范代码用于字幕轨匹配、ASR 与复核路由，`translateCues` 另限制目标为五种已验证语言。实验性源语言由 `prepared.experimental` 传到队列 `job.result.experimental`、导出 manifest 与页面。
+- 桌面端源语言下拉只包含 `auto/zh/th/ja/ko/en`；非五种源语言仅来自 `sourceLang=auto` 的 ASR 自动识别。`JobCard` 用 `job.result.sourceLang` 显示实际识别语言与“实验性”徽标；`SubtitleEditor` 与 `JobCard` 共用 `languageNames.js` 的 ICU 名称回退，三语 locale 只新增通用的实验性徽标/提示 keys。
 
 ## 启动 Ollama：为什么这么写
 
@@ -113,8 +120,9 @@ npm run dist:dir   # 仅生成 release/win-unpacked
 npm test --prefix packages/translator-core -- --test-concurrency=1
 ```
 
-- 新增 `runtime-layout.test.mjs`：安装目录/回退/环境变量默认值/输出目录校验。
-- `queue.test.mjs` 新增“输出目录切换到新根后仍可删除任务文件、旧根仍允许”的回归用例。
+- `languages.test.mjs`：100 个 ASR 代码、已验证五种不变、`ba` / `bo` 名称回退、大小写/地区/旧别名归一、`und` 等无效代码拒绝；`desktop-language-names.test.mjs` 验证桌面本地化名称回退。
+- `job-experimental.test.mjs` / `pipeline.test.mjs`：实验性源语言的准备与导出标记、自动复核跳过、显式复核模型、非西语通用路径、五个已验证语言提示词 golden 快照、大写标签归一与同语种/非法代码拒绝。
+- `runtime-layout.test.mjs` 覆盖安装目录/回退/环境变量默认值/输出目录校验；`queue.test.mjs` 覆盖输出目录切换后的旧根任务访问。
 - 界面截图走 `VOXSUB_SCREENSHOT=1` + `VOXSUB_SCREENSHOT_PATH`；`VOXSUB_SHOT_CLICK_SELECTOR`（用 `|` 分步点击）、`VOXSUB_SHOT_EVAL` 可打开设置/向导/校准页。截图前用 `VOXSUB_JOBS_DIR` 指向只含仓库测试素材的演示队列（不要把真实任务截图放进公开仓库）。
 - 全量测试默认并发运行时，`asr-session.test.mjs` 的超时用例可能争抢计时资源而偶发失败；README 中的命令加 `--test-concurrency=1` 串行执行（相关用例单独运行也通过）。
 

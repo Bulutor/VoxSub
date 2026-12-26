@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { translateCues } from '../src/pipeline.mjs';
 
 function startFakeOllama(handler) {
@@ -448,4 +449,163 @@ test('high-risk reasons are persisted per cue and aggregated by reason and combi
   } finally {
     await fake.close();
   }
+});
+
+test('the five verified source prompts are byte-identical to the pre-bypass baseline', async () => {
+  const golden = JSON.parse(readFileSync(new URL('./fixtures/pipeline-prompts-golden.json', import.meta.url), 'utf8'));
+  assert.equal(golden.length, 5);
+  for (const { source, target, system } of golden) {
+    const systems = [];
+    const fake = await startFakeOllama((body) => {
+      if (body.messages?.[0]?.content) systems.push(body.messages[0].content);
+      return JSON.stringify({
+        translations: [{ id: 1, text: target === 'en' ? 'Hello, world.' : '你好，世界。' }],
+      });
+    });
+    try {
+      await translateCues({
+        cues: [{ text: 'A short test cue.', startMs: 0, endMs: 1200 }],
+        sourceLang: source.toUpperCase(),
+        targetLang: target.toUpperCase(),
+        base: fake.base,
+        reviewMode: 'off',
+        draftModel: 'qwen3.5-4b',
+      });
+      assert.equal(systems.length, 1, `${source}->${target}`);
+      assert.equal(systems[0], system, `${source}->${target} prompt drifted`);
+    } finally {
+      await fake.close();
+    }
+  }
+});
+
+test('an experimental source uses the generic prompt and skips automatic review', async () => {
+  const requests = [];
+  const fake = await startFakeOllama((body, req) => {
+    const url = String(req.url);
+    requests.push({ url, body });
+    if (url.includes('/api/generate')) return 'should not be called';
+    return JSON.stringify({ translations: [{ id: 1, text: '不，不，不是的。' }] });
+  });
+  try {
+    const result = await translateCues({
+      cues: [{ text: 'que no, no, no si', startMs: 0, endMs: 1500 }],
+      sourceLang: 'es',
+      targetLang: 'zh',
+      base: fake.base,
+      reviewMode: 'flagged',
+      reviewModel: 'auto',
+      draftModel: 'qwen3.5-4b',
+      reviewSampleRate: 1,
+    });
+    const chats = requests.filter((request) => request.url.includes('/api/chat'));
+    assert.equal(chats.length, 1);
+    assert.equal(requests.filter((request) => request.url.includes('/api/generate')).length, 0);
+    const system = chats[0].body.messages[0].content;
+    assert.match(system, /Translate each numbered Spanish cue into Chinese \(Simplified\)\./);
+    assert.ok(!system.includes('undefined'));
+    assert.equal(result.cues[0].targetText, '不，不，不是的。');
+    assert.equal(result.summary.reviewPolicy.enabled, false);
+    assert.equal(result.summary.reviewPolicy.model, null);
+    assert.equal(result.summary.pair, 'es-zh');
+    assert.equal(result.cues[0].review, null);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('an explicitly chosen review model is still honored for an experimental source', async () => {
+  let chatCalls = 0;
+  let generateCalls = 0;
+  const fake = await startFakeOllama((body, req) => {
+    if (String(req.url).includes('/api/chat')) {
+      chatCalls++;
+      return JSON.stringify({ translations: [{ id: 1, text: '你好' }] });
+    }
+    generateCalls++;
+    return '你好';
+  });
+  try {
+    const result = await translateCues({
+      cues: [{ text: 'Hola', startMs: 0, endMs: 1500 }],
+      sourceLang: 'es',
+      targetLang: 'zh',
+      base: fake.base,
+      reviewMode: 'all',
+      reviewModel: 'hy-mt-7b',
+      draftModel: 'qwen3.5-4b',
+    });
+    assert.equal(chatCalls, 1);
+    assert.ok(generateCalls >= 1);
+    assert.equal(result.summary.reviewPolicy.enabled, true);
+    assert.equal(result.summary.reviewPolicy.model, 'hy-mt-7b');
+    assert.equal(result.summary.reviewPolicy.requestedModel, 'hy-mt-7b');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('the experimental bypass is generic, not tied to Spanish', async () => {
+  let system = '';
+  const fake = await startFakeOllama((body) => {
+    system = body.messages?.[0]?.content ?? '';
+    return JSON.stringify({ translations: [{ id: 1, text: '你好' }] });
+  });
+  try {
+    const result = await translateCues({
+      cues: [{ text: 'Bonjour', startMs: 0, endMs: 1500 }],
+      sourceLang: 'fr',
+      targetLang: 'zh',
+      base: fake.base,
+      reviewMode: 'flagged',
+      reviewModel: 'auto',
+      draftModel: 'qwen3.5-4b',
+    });
+    assert.match(system, /Translate each numbered French cue into Chinese \(Simplified\)\./);
+    assert.equal(result.cues[0].targetText, '你好');
+    assert.equal(result.summary.reviewPolicy.enabled, false);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('an uppercase verified source still resolves automatic HY-MT review', async () => {
+  let chatCalls = 0;
+  let generateCalls = 0;
+  const fake = await startFakeOllama((body, req) => {
+    if (String(req.url).includes('/api/chat')) {
+      chatCalls++;
+      return JSON.stringify({ translations: [{ id: 1, text: '你好' }] });
+    }
+    generateCalls++;
+    return '你好';
+  });
+  try {
+    const result = await translateCues({
+      cues: [{ text: 'Hello', startMs: 0, endMs: 1500 }],
+      sourceLang: 'EN',
+      targetLang: 'zh',
+      base: fake.base,
+      reviewMode: 'all',
+      reviewModel: 'auto',
+      draftModel: 'qwen3.5-4b',
+    });
+    assert.ok(chatCalls >= 1);
+    assert.ok(generateCalls >= 1);
+    assert.equal(result.summary.reviewPolicy.enabled, true);
+    assert.equal(result.summary.reviewPolicy.model, 'hy-mt-7b');
+    assert.equal(result.summary.pair, 'en-zh');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('translateCues normalizes language tags and rejects invalid pairs before network access', async () => {
+  const cues = [{ text: 'Hello', startMs: 0, endMs: 1000 }];
+  const common = { cues, base: 'http://127.0.0.1:1', reviewMode: 'off', draftModel: 'qwen3.5-4b' };
+  await assert.rejects(() => translateCues({ ...common, sourceLang: 'EN', targetLang: 'en' }), /identical/);
+  await assert.rejects(() => translateCues({ ...common, sourceLang: 'zh-Hans', targetLang: 'zh' }), /identical/);
+  await assert.rejects(() => translateCues({ ...common, sourceLang: 'und', targetLang: 'zh' }), /unsupported source/);
+  await assert.rejects(() => translateCues({ ...common, sourceLang: 'xx', targetLang: 'zh' }), /unsupported source/);
+  await assert.rejects(() => translateCues({ ...common, sourceLang: 'es', targetLang: 'es' }), /unsupported target/);
 });
