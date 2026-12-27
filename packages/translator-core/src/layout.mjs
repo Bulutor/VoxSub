@@ -1,4 +1,10 @@
-/** Subtitle layout: line wrapping, CPS, minimum duration. */
+/**
+ * Subtitle layout: line wrapping and readability flags.
+ *
+ * This module never changes cue timing. CPS, minimum duration and maximum
+ * duration are reported as flags for review; stretching a cue's end into a
+ * pause would make subtitles stay on screen after the speaker stopped.
+ */
 
 export const DEFAULT_LAYOUT = {
   zh: { maxCharsPerLine: 16, maxLines: 2, cps: 9, minDurationMs: 800, maxDurationMs: 7000 },
@@ -164,38 +170,23 @@ export function layoutCues(cues, opts) {
   const lang = opts.targetLang;
   const layout = { ...(DEFAULT_LAYOUT[lang] ?? DEFAULT_LAYOUT.en), ...opts };
   const out = [];
-  const summary = { total: cues.length, extended: 0, flags: {} };
+  const summary = { total: cues.length, flags: {} };
   for (let i = 0; i < cues.length; i++) {
     const cue = cues[i];
-    const nextStart = cues[i + 1]?.startMs ?? Number.POSITIVE_INFINITY;
     const wrapped = wrapText(targetTextOf(cue), lang, layout.maxCharsPerLine, layout.maxLines);
-    let start = cue.startMs;
-    let end = cue.endMs;
+    const start = cue.startMs;
+    const end = cue.endMs;
     const flags = [];
 
     if (end - start < layout.minDurationMs) {
-      const desired = start + layout.minDurationMs;
-      if (desired <= nextStart - 80) {
-        end = desired;
-        summary.extended++;
-      } else {
-        flags.push({ code: 'min_duration', detail: `duration ${end - start}ms < ${layout.minDurationMs}ms` });
-      }
+      flags.push({ code: 'min_duration', detail: `duration ${end - start}ms < ${layout.minDurationMs}ms` });
     }
 
-    let duration = Math.max(1, end - start);
-    let units = countUnits(targetTextOf(cue), lang);
-    let cps = units / (duration / 1000);
+    const duration = Math.max(1, end - start);
+    const units = countUnits(targetTextOf(cue), lang);
+    const cps = units / (duration / 1000);
     if (cps > layout.cps) {
-      const canExtendTo = Math.min(nextStart - 80, start + layout.maxDurationMs);
-      if (canExtendTo > end) {
-        end = canExtendTo;
-        duration = end - start;
-        cps = units / (duration / 1000);
-      }
-      if (cps > layout.cps) {
-        flags.push({ code: 'cps_high', detail: `${cps.toFixed(1)} > ${layout.cps}` });
-      }
+      flags.push({ code: 'cps_high', detail: `${cps.toFixed(1)} > ${layout.cps}` });
     }
     if (end - start > layout.maxDurationMs) {
       flags.push({ code: 'too_long', detail: `duration ${end - start}ms > ${layout.maxDurationMs}ms` });

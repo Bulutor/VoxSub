@@ -27,6 +27,25 @@ test('script ratio is language-aware', () => {
   assert.ok(targetScriptRatio('hello', 'th') < 0.1);
 });
 
+test('flags Chinese characters left in a non-CJK target and treats them as a hard failure', () => {
+  const leaked = validateCue({
+    source: '我们明明有那么多开心的事',
+    target: 'เรา明明มีเรื่องสนุกมากมาย',
+    targetLang: 'th',
+  });
+  assert.ok(leaked.some((flag) => flag.code === 'han_residue'));
+  assert.equal(isHardFailure(leaked), true);
+  const clean = validateCue({
+    source: '我们明明有那么多开心的事',
+    target: 'เรามีเรื่องสนุกมากมายตั้งมากมาย',
+    targetLang: 'th',
+  });
+  assert.equal(clean.some((flag) => flag.code === 'han_residue'), false);
+  // Chinese and Japanese targets legitimately use Han characters.
+  assert.equal(validateCue({ source: 'Hello', target: '你好', targetLang: 'zh' }).some((flag) => flag.code === 'han_residue'), false);
+  assert.equal(validateCue({ source: 'Hello', target: 'こんにちは世界', targetLang: 'ja' }).some((flag) => flag.code === 'han_residue'), false);
+});
+
 test('accepts localized digits and still flags a truly missing number', () => {
   const ok = validateCue({
     source: '早上 8 点出发',

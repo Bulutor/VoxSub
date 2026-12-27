@@ -113,6 +113,7 @@ class Session:
         language = None if language == "auto" else language
         vad_filter = bool(req.get("vad_filter", True))
         vad_parameters = req.get("vad_parameters") or {"min_silence_duration_ms": 500}
+        word_timestamps = bool(req.get("word_timestamps", True))
         segments, info = self.model.transcribe(
             str(src),
             language=language,
@@ -120,7 +121,7 @@ class Session:
             beam_size=int(req.get("beam_size") or 5),
             vad_filter=vad_filter,
             vad_parameters=vad_parameters,
-            word_timestamps=False,
+            word_timestamps=word_timestamps,
             condition_on_previous_text=False,
         )
         rows = []
@@ -128,12 +129,7 @@ class Session:
             text = str(seg.text or "").strip()
             if not text:
                 continue
-            rows.append({
-                "id": len(rows) + 1,
-                "start": round(float(seg.start), 3),
-                "end": round(float(seg.end), 3),
-                "text": text,
-            })
+            rows.append(worker.build_row(seg, len(rows) + 1, word_timestamps))
         if not rows:
             raise RuntimeError("faster-whisper produced no timed segments")
         blocks = []

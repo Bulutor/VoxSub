@@ -31,21 +31,41 @@ test('avoids a one-word orphan on the second line', () => {
   assert.ok(countUnits(lines[1], 'th') > 3, lines.join(' | '));
 });
 
-test('extends a too-short cue when the gap allows it', () => {
-  const { cues } = layoutCues([
+test('flags a too-short cue without extending it into the pause', () => {
+  const { cues, summary } = layoutCues([
     { startMs: 0, endMs: 300, targetText: '你好' },
     { startMs: 3000, endMs: 5000, targetText: '再见' },
   ], { targetLang: 'zh' });
-  assert.equal(cues[0].endMs, 800);
+  assert.equal(cues[0].startMs, 0);
+  assert.equal(cues[0].endMs, 300);
   assert.ok(cues[0].endMs <= cues[1].startMs);
-  assert.ok(!cues[0].flags.some((f) => f.code === 'min_duration'));
+  assert.ok(cues[0].flags.some((f) => f.code === 'min_duration'));
+  assert.ok(cues[0].layoutFlags.some((f) => f.code === 'min_duration'));
+  assert.equal(cues[1].startMs, 3000);
+  assert.equal(cues[1].endMs, 5000);
+  assert.equal(summary.flags.min_duration, 1);
+  assert.equal('extended' in summary, false);
 });
 
-test('flags high CPS when the gap cannot absorb it', () => {
+test('flags high CPS without stretching the cue into a long pause or to the old 7s limit', () => {
   const text = '这是一段非常长的字幕文本用来测试每秒字符数是否超过限制';
-  const { cues } = layoutCues([
+  const { cues, summary } = layoutCues([
     { startMs: 0, endMs: 1000, targetText: text },
-    { startMs: 1100, endMs: 3000, targetText: '好' },
+    { startMs: 3000, endMs: 4000, targetText: '好' },
   ], { targetLang: 'zh' });
+  assert.ok(cues[0].flags.some((f) => f.code === 'cps_high'));
+  assert.equal(cues[0].endMs, 1000);
+  assert.equal(cues[0].startMs, 0);
+  assert.equal(cues[1].startMs, 3000);
+  assert.equal(summary.flags.cps_high, 1);
+});
+
+test('never changes the end of the last cue for readability', () => {
+  const text = 'กระบวนการนี้สวยงามพอควร';
+  const { cues } = layoutCues([
+    { startMs: 249150, endMs: 250550, targetText: text },
+  ], { targetLang: 'th' });
+  assert.equal(cues[0].startMs, 249150);
+  assert.equal(cues[0].endMs, 250550);
   assert.ok(cues[0].flags.some((f) => f.code === 'cps_high'));
 });

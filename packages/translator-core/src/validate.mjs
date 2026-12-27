@@ -80,8 +80,8 @@ function hasImmediateRepetition(text) {
 }
 
 /**
- * Soft flags feed the review plan / human calibration; only `empty` and
- * `script_mismatch` are hard failures (see isHardFailure).
+ * Soft flags feed the review plan / human calibration; only `empty`,
+ * `script_mismatch` and `han_residue` are hard failures (see isHardFailure).
  *
  * @param {{source:string,target:string,targetLang:string,missingTags?:string[],
  *   glossary?:{source:string,target:string}[]}} input
@@ -98,6 +98,12 @@ export function validateCue({ source, target, targetLang, missingTags = [], glos
   const script = targetScriptRatio(out, targetLang);
   if (out && script < 0.2) {
     flags.push({ code: 'script_mismatch', detail: `target script ratio ${script.toFixed(2)}` });
+  }
+  if (out && !['zh', 'ja'].includes(targetLang)) {
+    const han = [...out].filter((ch) => /[\u3400-\u4DBF\u4E00-\u9FFF]/u.test(ch)).length;
+    if (han > 0) {
+      flags.push({ code: 'han_residue', detail: `target still contains ${han} Han character(s)` });
+    }
   }
   // Scripts carry very different amounts of information per code unit. In the
   // 24-video pilot, legitimate zh→th drafts had a median ratio of 3.1–3.5 and
@@ -152,7 +158,7 @@ export function validateCue({ source, target, targetLang, missingTags = [], glos
 }
 
 export function isHardFailure(flags) {
-  return flags.some((f) => f.code === 'empty' || f.code === 'script_mismatch');
+  return flags.some((f) => f.code === 'empty' || f.code === 'script_mismatch' || f.code === 'han_residue');
 }
 
 export function countFlags(records) {

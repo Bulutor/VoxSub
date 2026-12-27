@@ -88,9 +88,24 @@ VoxSub 是一款面向 Windows 的本地视频字幕工具：导入视频后，�
 | 编码器 | **自动 / GPU**：优先尝试硬件编码，失败自动回退 libx264；**CPU**：强制软件编码。 |
 | 字幕样式 | 横屏 / 竖屏 / 电影三套预设，初始字号、边距与字体按目标语言匹配；进入编辑器后还能为原文、译文两档分别精调。 |
 | ASR 设备 | 自动（推荐）/ CPU / CUDA。显存紧张时可在“性能与预热”中释放 ASR 显存。 |
+| ASR 词级时间戳 | 走 ASR 的任务默认开启：faster-whisper 打开 `word_timestamps`，按每条字幕首词开始、末词结束重设起止；泰语等无空格文本用 Whisper 返回的子词时间，不按空格切词。Qwen 文本也使用同段 Whisper 词级时间。原始词级数据在 `work/asr-words/words.json`。 |
 | ASR 漏段补偿 | Faster-Whisper 任务默认开启：用 VAD 找出有语音但未被字幕覆盖的部分（缺口 ≥2 秒）并定点补识别，覆盖更全但稍慢。 |
+| ASR 字幕边界校准 | 走 ASR 的任务默认开启：细粒度 VAD 找出每句语音的实际起止，只裁掉字幕边缘多余的静音（保留少量提前量与停留时间）。不延长、不合并、不拆条、不改文本；明细与局限见表格后的说明。 |
+| ASR 覆盖盲区补扫 | 走 ASR 的任务默认开启：对 ≥5 秒的无字幕长空档做关闭 VAD 的重叠窗口重新识别，找回被音乐盖住、VAD 漏掉的台词；低置信度、语种异常/疑似歌曲的候选不写入。 |
+| ASR 词间空洞重对齐 | 走 ASR 的任务默认开启：检测词级时间内部间隔 ≥800ms 的可疑条，用末尾词组的短窗口关闭 VAD 重识别重新定界；只有整条文本相似度 ≥0.75 才改时间。 |
+| ASR 短句合并 | 走 ASR 的任务默认开启（翻译前）：时长 <800ms 的短句在后续停顿 ≤800ms 时并入下一条，合并后不超过 3500ms 和语言字数上限；让“所幸”+“过程足够美好”一次翻译成完整句。 |
 | 术语表 | 每行一条 `原词=译词`（也支持 `=>`）。术语会进入初翻、复核提示词及后续生成的 AI chat 检查稿。 |
 | 性能与预热 | 查看初翻/抽检/语音识别模型的加载状态；可预热当前任务、加载 ASR、释放 ASR 显存或刷新状态。Ollama 保活默认 2 小时，可选 4/8 小时或永久。 |
+
+> **ASR 词级时间戳**：faster-whisper 的 `word_timestamps` 默认开启（常驻 daemon 与一次性 worker 都开）；Qwen3-ASR 后端的 `medium` Whisper 时间轴也同样开启，Qwen 只替换文字。Node 侧把每段 `words` 保存为 `work/asr-words/words.json`，并用首词开始/末词结束核对并重设每条字幕的 `startMs`/`endMs`（改动记录和前后毫秒数在 `work/asr-words/report.json`，若 Node 确实改了时间会备份 `work/original.asr.pre-word.srt`；faster-whisper 一旦开启词级时间，worker 输出的段起止通常已经是首末词——包括 Qwen 轴 `vad_filter=False` 的情况——此时 Node 记录为已对齐、`adjusted:0`，无需再次改动）。词级时间是 DTW 近似，不是强制对齐；泰语/中文的子词时间直接使用 Whisper 返回的 `words` 列表，不按空格分词。
+>
+> **ASR 字幕边界校准**：在 ASR 转写、词级时间调整与 Faster-Whisper 漏段补偿之后、翻译之前运行；复用内嵌字幕的任务不做校准。字幕仍会比语音提前约 80ms 出现、在语音结束后保留约 120ms；边缘多余静音不足 150ms、或裁剪后时长不足 300ms 的条目不处理；相邻字幕重叠或无法确认语音归属时不改。每条改动的时间与毫秒数在 `work/asr-boundaries/report.json`，校准前时间备份为 `work/original.asr.pre-boundary.srt`；`export/00_翻译配置.md` 与 `manifest.json` 的 `asr.boundary` 记录汇总。局限：VAD 分不清音乐、笑声，也无法在一条连续语音横跨多条字幕时准确切分，所以它只去掉“提前出现 / 说完还停几秒”的静音边缘，不修识别错字或漏句。传任务选项 `asrBoundaryCalibration: false` 可关闭。
+>
+> **字幕不再为排版延长**：`layoutCues` 只断行和打质量标记（`min_duration`、`cps_high`、`too_long`、`line_overflow`），不会为了最短显示时长或 CPS 修改 `startMs`/`endMs`。上一条字幕不会因为后面有两秒停顿就被延长到下一句前；译文太短或语速太快只会在标记里提示，需要缩短译文、拆条或手动调整。传任务选项 `asrWordTimestamps: false` 可关闭词级时间戳应用（此时保留段级时间）。
+>
+> **抗音乐补扫与词间空洞修复**：`asr-gap-rescue.mjs` 对 ≥5 秒无字幕空档按 12 秒窗口、10 秒步长重叠重识别（`vadFilter:false`），候选必须 `no_speech_prob ≤ 0.5`、`avg_logprob ≥ -1.0`、不过度重复且文字符合源语言脚本（中文候选不能夹带日文假名或大量拉丁文字）才写入；相邻 250ms 内的片段合并成一句。VAD 漏段补偿同样应用这套置信度/脚本门槛，被拒绝的候选不计入新增，覆盖警告会把未确认对白的活动声音标成“疑似音乐/噪声，可能不是漏句”。`asr-word-gap-repair.mjs` 对词级时间内部间隔 ≥800ms 的 cue 取末尾词组前 800ms、后 600ms 的短窗口关闭 VAD 重识别，只有重识别文本与整条源文的相似度 ≥0.75 才用恢复出的首词开始/末词结束替换起止（例如把提前 20 秒的“我们分手吧”拉回实际说话位置）。记录在 `work/asr-gap-rescue/report.json`、`work/asr-word-gap-repair/report.json`；有改动时备份 `work/original.asr.pre-gap-rescue.srt`、`work/original.asr.pre-word-repair.srt`。传任务选项 `asrGapRescue:false`、`asrWordGapRepair:false` 可关闭。
+>
+> **短句合并与译文质检**：`mergeShortCues` 在翻译前合并触发条件满足的短句（例如“那你亲我一下”+“当做我的青春损失费”、“所幸”+“过程足够美好”），避免拆成两个一闪而过的条目；明细在 `work/asr-short-merge/report.json`，可用 `asrShortCueMerge:false` 关闭。泰语目标（批量和 HY/通用纯文本提示词）追加简洁自然的表达要求，不丢原意、人名、数字、否定和语气。译文质检新增 `han_residue`：非中文/日文目标仍残留汉字时判为硬失败并标记（例如泰语译文夹着“明明”），会进入复核/人工校准；`cps_high`、`min_duration` 等仍只作为可读性提示。
 
 ### 实验性源语言
 
@@ -246,6 +261,6 @@ npm run dist:nsis
 默认向导与安装包提供的是开箱可用的 Faster-Whisper 后端；Qwen3-ASR 1.7B 权重可在模型面板下载，但**下载与运行都要求先另行准备 Qwen Python 环境及依赖**（安装包不包含该环境，缺少时下载会报运行环境未安装）。需要安装 `qwen_asr`、PyTorch、`faster-whisper` 等依赖：
 
 - 开发版默认查找 `.venv-qwen-asr\Scripts\python.exe` 与 `python\qwen-asr-worker\transcribe_qwen.py`；可用 `VOXSUB_QWEN_ASR_PYTHON`、`VOXSUB_QWEN_ASR_WORKER` 覆盖。打包版默认期望 `resources\qwen-asr\python.exe`，同样可用环境变量覆盖。
-- 该后端由 Qwen 生成文本，时间轴由 faster-whisper `medium` 生成，需要对应模型；它不运行界面自动语言预检、ASR 漏段补偿，也不参与“加载 ASR / 释放 ASR 显存”的常驻预热控制。普通使用选择 Faster-Whisper 即可。
+- 该后端由 Qwen 生成文本，时间轴由 faster-whisper `medium` 生成（启用词级时间戳，按每段首末词定界），需要对应模型；它不运行界面自动语言预检、ASR 漏段补偿，也不参与“加载 ASR / 释放 ASR 显存”的常驻预热控制。普通使用选择 Faster-Whisper 即可。
 
 有疑问、功能建议或遇到问题时，请到 [GitHub Issues](https://github.com/Bulutor/VoxSub/issues) 反馈，并附上版本、Windows 版本与可公开的复现信息。

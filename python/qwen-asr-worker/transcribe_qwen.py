@@ -131,6 +131,7 @@ def whisper_segments(wav: Path, args):
         task="transcribe",
         beam_size=5,
         vad_filter=False,
+        word_timestamps=True,
         condition_on_previous_text=False,
     )
     rows = []
@@ -140,7 +141,14 @@ def whisper_segments(wav: Path, args):
             continue
         start = max(0.0, float(seg.start))
         end = max(start + 0.2, float(seg.end))
-        rows.append({"start": start, "end": end, "text": text})
+        row = {"start": start, "end": end, "text": text}
+        words = [
+            {"start": round(float(w.start), 3), "end": round(float(w.end), 3), "word": w.word}
+            for w in (getattr(seg, "words", None) or [])
+        ]
+        if words:
+            row["words"] = words
+        rows.append(row)
     load_seconds = time.time() - started
     del model
     gc.collect()
@@ -302,6 +310,7 @@ def main() -> int:
                     "start": round(float(row["start"]), 3),
                     "end": round(float(row["end"]), 3),
                     "text": row["text"],
+                    "words": row.get("words", []),
                 }
                 for i, row in enumerate(rows)
             ],

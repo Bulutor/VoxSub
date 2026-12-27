@@ -169,6 +169,9 @@ function parseJsonLoose(text) {
   return JSON.parse(s);
 }
 
+const THAI_CONCISE_EN = 'Keep the Thai subtitle concise and natural: say the same thing in fewer natural words, and omit optional particles, repeated pronouns and filler words when they add no meaning. Never omit facts, names, numbers, negations or the source tone.';
+const THAI_CONCISE_ZH = '泰语字幕要简洁自然：在不丢失原意、人名、数字、否定和语气的前提下，尽量用更短的泰语表达；少用不必要的重复代词、语气词和填充词。';
+
 function languageRules(sourceLang, targetLang) {
   const rules = [];
   if (sourceLang === 'th') {
@@ -181,7 +184,8 @@ function languageRules(sourceLang, targetLang) {
   if (targetLang === 'th') {
     rules.push(
       'The target is Thai: write natural Thai without spaces between words, '
-      + 'keep names as Thai transliterations, and never return an empty string.',
+      + 'keep names as Thai transliterations, and never return an empty string. '
+      + THAI_CONCISE_EN,
     );
   }
   if (targetLang === 'zh') {
@@ -366,6 +370,7 @@ function hyOfficialPrompt(item, context, sourceLang, targetLang, glossary = []) 
     const blocks = [];
     if (context) blocks.push(context);
     if (termBlock) blocks.push(termBlock);
+    if (targetLang === 'th') blocks.push(THAI_CONCISE_ZH);
     blocks.push(context
       ? `参考上面的信息，把下面的文本翻译成${targetName}，注意不需要翻译上文，也不要额外解释：\n${item.protected.text}`
       : `将以下文本翻译为${targetName}，注意只需要输出翻译后的结果，不要额外解释：\n${item.protected.text}`);
@@ -379,6 +384,7 @@ function hyOfficialPrompt(item, context, sourceLang, targetLang, glossary = []) 
   if (glossary.length) {
     blocks.push(`Refer to the following translations:\n${glossary.map((entry) => `${entry.source} -> ${entry.target}`).join('\n')}`);
   }
+  if (targetLang === 'th') blocks.push(THAI_CONCISE_EN);
   blocks.push(context
     ? `Using the context above, translate the following segment into ${target.name}, without additional explanation:\n${item.protected.text}`
     : `Translate the following segment into ${target.name}, without additional explanation.\n${item.protected.text}`);
@@ -397,13 +403,15 @@ function hyPrompt(item, context, sourceLang, targetLang, glossary = [], style = 
   }
   if (sourceLang === 'zh') {
     const terms = glossaryInstruction(glossary, 'zh');
-    return `${terms ? `${terms}\n` : ''}将以下文本翻译为${target.native}，注意只需要输出翻译后的结果，不要额外解释：\n\n${item.protected.text}`;
+    const concise = targetLang === 'th' ? `${THAI_CONCISE_ZH}\n` : '';
+    return `${terms ? `${terms}\n` : ''}${concise}将以下文本翻译为${target.native}，注意只需要输出翻译后的结果，不要额外解释：\n\n${item.protected.text}`;
   }
   const terms = glossaryInstruction(glossary, 'en');
+  const concise = targetLang === 'th' ? `${THAI_CONCISE_EN}\n` : '';
   if (context) {
-    return `${terms ? `${terms}\n` : ''}${context}\nUsing the context above, translate the following segment into ${target.name}. Do not translate the context and do not add explanations.\n\n${item.protected.text}`;
+    return `${terms ? `${terms}\n` : ''}${concise}${context}\nUsing the context above, translate the following segment into ${target.name}. Do not translate the context and do not add explanations.\n\n${item.protected.text}`;
   }
-  return `${terms ? `${terms}\n` : ''}Translate the following segment into ${target.name}, without additional explanation.\n\n${item.protected.text}`;
+  return `${terms ? `${terms}\n` : ''}${concise}Translate the following segment into ${target.name}, without additional explanation.\n\n${item.protected.text}`;
 }
 
 function translateGemmaPrompt(item, sourceLang, targetLang, glossary = []) {
@@ -414,6 +422,7 @@ function translateGemmaPrompt(item, sourceLang, targetLang, glossary = []) {
     `Your goal is to accurately convey the meaning and nuances of the original ${source.name} text while adhering to ${target.name} grammar, vocabulary, and cultural sensitivities.`,
     'Keep terminology consistent across cues: the same source term must use the same translation.',
   ];
+  if (targetLang === 'th') lines.push(THAI_CONCISE_EN);
   const terms = glossaryInstruction(glossary, 'en');
   if (terms) lines.push(terms);
   lines.push(
@@ -428,10 +437,11 @@ function translateGemmaPrompt(item, sourceLang, targetLang, glossary = []) {
 function genericPlainPrompt(item, context, sourceLang, targetLang, glossary = []) {
   const target = languageInfo(targetLang);
   const terms = glossaryInstruction(glossary, 'en');
+  const concise = targetLang === 'th' ? `${THAI_CONCISE_EN}\n` : '';
   if (context) {
-    return `${terms ? `${terms}\n` : ''}${context}\nUsing the context above, translate the following segment into ${target.name}. Output only the translation, no explanations.\n\n${item.protected.text}`;
+    return `${terms ? `${terms}\n` : ''}${concise}${context}\nUsing the context above, translate the following segment into ${target.name}. Output only the translation, no explanations.\n\n${item.protected.text}`;
   }
-  return `${terms ? `${terms}\n` : ''}Translate the following segment into ${target.name}. Output only the translation, no explanations.\n\n${item.protected.text}`;
+  return `${terms ? `${terms}\n` : ''}${concise}Translate the following segment into ${target.name}. Output only the translation, no explanations.\n\n${item.protected.text}`;
 }
 
 function plainPrompt(profile, item, context, sourceLang, targetLang, glossary = [], hyPromptStyle = 'legacy') {
@@ -912,7 +922,7 @@ export async function translateCues({
     onProgress({ phase: 'fallback', done: fallbackIds.length, total: items.length });
   }
 
-  // 5. Layout: line wrapping, CPS, minimum duration.
+  // 5. Layout: line wrapping and readability flags; cue timing is never changed.
   const laidOut = layoutCues(items, { targetLang });
   const finalItems = laidOut.cues;
 
@@ -967,7 +977,7 @@ export async function translateCues({
       timing,
       glossaryCount: glossaryEntries.length,
       pair: pairKey(sourceLang, targetLang),
-      promptOptions: { contextWindow: resolvedContextWindow, hyPromptStyle },
+      promptOptions: { contextWindow: resolvedContextWindow, hyPromptStyle, thaiConcise: targetLang === 'th' },
       layout: laidOut.summary,
     },
   };

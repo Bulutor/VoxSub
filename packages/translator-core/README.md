@@ -4,12 +4,12 @@ VoxSub 的本地处理内核：
 
 ```text
 SRT/视频
-→ 内嵌字幕提取 或 faster-whisper ASR
+→ 内嵌字幕提取 或 faster-whisper ASR（词级时间戳）→ 按首末词定界 → VAD 边界校准
 → Qwen3.5:4b 初翻（或所选纯文本模型）
 → 确定性校验（数字/术语/受保护 token/重复/脚本等）
 → 质量抽检：规则标记 + 高风险句 + 分层随机样本 → HY-MT 候选
 → 候选再审校：只在减少标记且不新增问题时替换初稿；分歧记 review_conflict
-→ 断行/CPS/最小时长
+→ 断行 + CPS/最小时长/时长上限标记（不改时间）
 → 写入 work/translation.json（待校准）
 → 人工校准（桌面端双列 + 时间轴）
 → 多选产物（硬/软字幕视频、原语言/双语视频、SRT）+ 配置与 manifest
@@ -119,13 +119,18 @@ const result = await exportJob(prepared.jobDir, { allowEmpty: false });
 ## 流程
 
 1. `ffmpeg.mjs` 探测媒体；有文本字幕轨则抽取，否则走 ASR。
-2. `asr.mjs` 调 Python `faster-whisper`。默认每个任务启动一次性进程；`persistent:true` 时复用常驻 daemon（模型保留 10 分钟，可手动 `unload`），GPU 模式会在 worker 里加载便携 Python 内的 CUDA 12 `cublas`/`cudnn`；worker 的 stdout/stderr 按 UTF-8 流式解码，空文本片段不入 SRT。
-3. `cue-clean.mjs` 裁剪相邻 ASR 条的重复前缀（严格字符串前缀，避免同一句翻译两次）。
-4. `job.mjs` 先按需释放 ASR 显存，再预热初翻/复核模型（`num_ctx` 与真实请求一致，避免二次加载），然后调 `pipeline.mjs`：按任务选择的模型分批、JSON Schema、缺条修复/单条回退；空译先重试，仍空则回退源文并打 `source_fallback`；`flagged` 质量抽检按标记、高风险、分层随机采样选条，复核只采纳能减少问题且不新增问题的候选。质量默认 ASR 为 `large-v3`。
-5. `layout.mjs`：按语言断行、两行平衡、CPS、最小时长/时长上限；不静默丢字。
-6. `translation-store.mjs` 写 `translation.json` / `translation.machine.json`；桌面端校准后，`exportJob` 以 `translation.json` 为唯一来源按选择重建产物、配置和 manifest；01 是软字幕（带 `subtitleFile` 供桌面端叠加预览），02 硬/软可选，06 是可选双语硬字幕。
-7. `ffmpeg.mjs`：实际试编码后选择 NVENC/QSV/AMF，失败回退 libx264（`veryfast`）；`styles.mjs` 提供横屏/竖屏/电影样式。HEVC 等 Chromium 不可播的输入会额外生成 `work/preview.mp4`（H.264/720p）供校准页预览。
-8. `queue.mjs`：串行、JSON 持久化、AbortSignal 取消；新增 `review`（待校准）与 `exporting`（导出）状态，删除任务时连同任务目录一起删除。
+2. `asr.mjs` 调 Python `faster-whisper`。默认每个任务启动一次性进程；`persistent:true` 时复用常驻 daemon（模型保留 10 分钟，可手动 `unload`），GPU 模式会在 worker 里加载便携 Python 内的 CUDA 12 `cublas`/`cudnn`；worker 的 stdout/stderr 按 UTF-8 流式解码，空文本片段不入 SRT。默认启用词级时间戳（`word_timestamps=True`）；一次性 worker 的 JSON 摘要与常驻 daemon 的结果都返回每段 `words`（`start`/`end` 秒 + `word`），Qwen worker 的 `medium` Whisper 轴也返回 `words`。
+3. `asr-words.mjs` 把原词级数据写到 `work/asr-words/words.json`，用每条字幕首词开始/末词结束核对并重设 SRT 的 `startMs`/`endMs`，每条改动写到 `work/asr-words/report.json`；有改动时备份 `work/original.asr.pre-word.srt`。纯函数 `applyWordTimestamps` 不按空格分词（泰语/中文子词直接使用 Whisper 的 `words` 顺序），并在词边界越过相邻条时夹回邻条边界。faster-whisper 1.2.1 一旦开启 `word_timestamps`，`seg.start/end` 通常已经是首末词（`vad_filter=False` 的 Qwen 轴实测也一样），因此 Node 通常记录 `adjusted:0`（已对齐）；词级数据仍完整保存并参与核对。
+4. `asr-quality.mjs` 给恢复候选设门槛：`no_speech_prob ≤ 0.5`、`avg_logprob ≥ -1.0`、压缩比不过高，并检查文本脚本（如 zh 不得出现假名或拉丁占比过高）。worker 的 `build_row()` 输出 `avg_logprob / no_speech_prob / compression_ratio`。`asr-gaps.mjs` 的 VAD 漏段补偿先按词级定界再按这套门槛过滤候选，拒绝计数写入 `gapFill.rejected`。
+5. `asr-boundaries.mjs` 细粒度 VAD 向内裁掉每句首尾多余静音（`work/asr-boundaries/report.json`、`work/original.asr.pre-boundary.srt`）。
+6. `asr-gap-rescue.mjs` 盲区补扫：找字幕覆盖时间线上的长空档（默认 ≥5s），用 12s 窗口 / 10s 步长重叠、`vadFilter:false` 重识别，经 `asr-quality` 过滤和 250ms 合并后写回；Qwen 后端用 `medium` 时间模型。
+7. `asr-word-gap-repair.mjs`：对 `words` 内部间隔 ≥800ms 的 cue，取末尾词组前 800ms / 后 600ms 的短窗口 `vadFilter:false` 重识别，整条相似度 ≥0.75 才用恢复词的首末词替换起止；报告 `work/asr-word-gap-repair/report.json`。
+8. `cue-clean.mjs` 先裁相邻 ASR 条重复前缀，再 `mergeShortCues` 合并翻译前的触发短句（短于 800ms 且与下条间隔 ≤800ms、合并后 ≤3500ms 且在语言字数上限内）；报告 `work/asr-short-merge/report.json`。
+9. `job.mjs` 先按需释放 ASR 显存，再预热初翻/复核模型（`num_ctx` 与真实请求一致，避免二次加载），然后调 `pipeline.mjs`：按任务选择的模型分批、JSON Schema、缺条修复/单条回退；空译先重试，仍空则回退源文并打 `source_fallback`；`flagged` 质量抽检按标记、高风险、分层随机采样选条，复核只采纳能减少问题且不新增问题的候选。泰语目标提示词追加简洁表达要求；译文校验对非中文/日文目标的汉字残留打硬标记 `han_residue`。质量默认 ASR 为 `large-v3`。
+10. `layout.mjs`：按语言断行、两行平衡，并产出 CPS、最短时长、时长上限等**标记**；不静默丢字，也**不修改任何 `startMs`/`endMs`**（不会计算延长后的结束时间）。太短/太快要靠缩短译文、拆条或手动调整解决。
+11. `translation-store.mjs` 写 `translation.json` / `translation.machine.json`；桌面端校准后，`exportJob` 以 `translation.json` 为唯一来源按选择重建产物、配置和 manifest；01 是软字幕（带 `subtitleFile` 供桌面端叠加预览），02 硬/软可选，06 是可选双语硬字幕。
+12. `ffmpeg.mjs`：实际试编码后选择 NVENC/QSV/AMF，失败回退 libx264（`veryfast`）；`styles.mjs` 提供横屏/竖屏/电影样式。HEVC 等 Chromium 不可播的输入会额外生成 `work/preview.mp4`（H.264/720p）供校准页预览。
+13. `queue.mjs`：串行、JSON 持久化、AbortSignal 取消；新增 `review`（待校准）与 `exporting`（导出）状态，删除任务时连同任务目录一起删除。
 
 ## 设计约束
 

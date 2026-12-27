@@ -19,6 +19,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseSrt, serializeSrt } from './srt.mjs';
 import { scanSpeechSpans, transcribe } from './asr.mjs';
+import { applyWordTimestamps } from './asr-words.mjs';
+import { evaluateRecoverySegment } from './asr-quality.mjs';
 import { extractAudioSegment } from './ffmpeg.mjs';
 import {
   DEFAULT_COVERAGE_TOLERANCE_MS,
@@ -127,6 +129,8 @@ export async function fillAsrGaps({
     totalBefore: cues.length,
     totalAfter: cues.length,
     added: 0,
+    wordAdjusted: 0,
+    rejected: {},
     speechMs,
     missingBeforeMs,
     missingAfterMs: missingBeforeMs,
@@ -189,7 +193,7 @@ export async function fillAsrGaps({
             signal,
           });
           throwIfAborted(signal);
-          await transcribe({
+          const recovered = await transcribe({
             input: wav,
             output: gapSrt,
             model,
@@ -212,6 +216,28 @@ export async function fillAsrGaps({
                 rows = [];
               }
             }
+          }
+          const stats = Array.isArray(recovered?.segments) ? recovered.segments : [];
+          if (rows.length && stats.length === rows.length) {
+            const timed = applyWordTimestamps(rows, stats);
+            rows = timed.cues;
+            report.wordAdjusted += timed.summary.adjusted;
+            const kept = [];
+            for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+              const verdict = evaluateRecoverySegment(stats[rowIndex], language);
+              if (verdict.ok) {
+                kept.push(rows[rowIndex]);
+              } else {
+                for (const reason of verdict.reasons) {
+                  report.rejected[reason] = (report.rejected[reason] ?? 0) + 1;
+                }
+              }
+            }
+            rows = kept;
+          } else if (rows.length && stats.length) {
+            const timed = applyWordTimestamps(rows, stats);
+            rows = timed.cues;
+            report.wordAdjusted += timed.summary.adjusted;
           }
           const shifted = rows
             .map((row) => ({

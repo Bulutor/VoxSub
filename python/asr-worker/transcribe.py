@@ -115,6 +115,26 @@ def build_model(args):
     raise RuntimeError("could not load faster-whisper model: " + " | ".join(errors))
 
 
+def build_row(seg, row_id: int, word_timestamps: bool = True) -> dict:
+    """One ASR row; word times are kept in seconds for the Node adapter."""
+    row = {
+        "id": row_id,
+        "start": round(float(seg.start), 3),
+        "end": round(float(seg.end), 3),
+        "text": str(seg.text or "").strip(),
+        "avg_logprob": round(float(seg.avg_logprob), 4),
+        "no_speech_prob": round(float(seg.no_speech_prob), 4),
+        "compression_ratio": round(float(seg.compression_ratio), 4),
+    }
+    words = getattr(seg, "words", None) if word_timestamps else None
+    if words:
+        row["words"] = [
+            {"start": round(float(w.start), 3), "end": round(float(w.end), 3), "word": w.word}
+            for w in words
+        ]
+    return row
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--input")
@@ -128,9 +148,13 @@ def main() -> int:
     ap.add_argument("--cpu-threads", type=int, default=0)
     ap.add_argument("--vad", action="store_true", default=True)
     ap.add_argument("--no-vad", dest="vad", action="store_false")
-    ap.add_argument("--word-timestamps", action="store_true")
+    ap.add_argument("--word-timestamps", action="store_true", default=True)
+    ap.add_argument("--no-word-timestamps", dest="word_timestamps", action="store_false")
     ap.add_argument("--download-only", action="store_true")
     ap.add_argument("--vad-scan", action="store_true")
+    ap.add_argument("--vad-min-silence-ms", type=int, default=500)
+    ap.add_argument("--vad-speech-pad-ms", type=int, default=400)
+    ap.add_argument("--vad-threshold", type=float, default=0.5)
     args = ap.parse_args()
 
     src = Path(args.input) if args.input else None
@@ -152,7 +176,12 @@ def main() -> int:
 
             audio = decode_audio(str(src), sampling_rate=16000)
             duration_ms = int(round(len(audio) * 1000 / 16000))
-            chunks = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=500))
+            vad_options = VadOptions(
+                threshold=args.vad_threshold,
+                min_silence_duration_ms=args.vad_min_silence_ms,
+                speech_pad_ms=args.vad_speech_pad_ms,
+            )
+            chunks = get_speech_timestamps(audio, vad_options)
             speech = []
             for chunk in chunks:
                 start_ms = int(round(int(chunk["start"]) * 1000 / 16000))
@@ -212,18 +241,7 @@ def main() -> int:
             text = str(seg.text or "").strip()
             if not text:
                 continue
-            row = {
-                "id": len(rows) + 1,
-                "start": round(float(seg.start), 3),
-                "end": round(float(seg.end), 3),
-                "text": text,
-            }
-            if args.word_timestamps and getattr(seg, "words", None):
-                row["words"] = [
-                    {"start": round(float(w.start), 3), "end": round(float(w.end), 3), "word": w.word}
-                    for w in seg.words
-                ]
-            rows.append(row)
+            rows.append(build_row(seg, len(rows) + 1, args.word_timestamps))
         if not rows:
             raise RuntimeError("faster-whisper produced no timed segments")
 
@@ -252,7 +270,7 @@ def main() -> int:
 
         print(json.dumps({k: payload[k] for k in (
             "ok", "input", "output", "model", "device", "compute_type",
-            "language", "language_probability", "duration", "load_seconds", "total_seconds",
+            "language", "language_probability", "duration", "segments", "load_seconds", "total_seconds",
         )}, ensure_ascii=False))
         return 0
     except Exception as exc:

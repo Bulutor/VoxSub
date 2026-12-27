@@ -479,6 +479,45 @@ test('the five verified source prompts are byte-identical to the pre-bypass base
   }
 });
 
+test('Thai-target prompts ask for concise subtitles in batch and plain protocols', async () => {
+  const systems = [];
+  const prompts = [];
+  const fake = await startFakeOllama((body) => {
+    if (body.messages?.[0]?.content) systems.push(body.messages[0].content);
+    if (body.prompt) prompts.push(body.prompt);
+    if (body.format) {
+      return JSON.stringify({ translations: [{ id: 1, text: 'สวัสดี' }] });
+    }
+    if (body.messages) {
+      return JSON.stringify({ translations: [{ id: 1, text: 'สวัสดี' }] });
+    }
+    return 'สวัสดี';
+  });
+  try {
+    const batch = await translateCues({
+      cues: [{ text: '你好', startMs: 0, endMs: 1000 }],
+      sourceLang: 'zh',
+      targetLang: 'th',
+      base: fake.base,
+      reviewMode: 'off',
+      draftModel: 'qwen3.5-4b',
+    });
+    assert.match(systems[0], /Keep the Thai subtitle concise and natural/);
+    assert.equal(batch.summary.promptOptions.thaiConcise, true);
+    await translateCues({
+      cues: [{ text: '你好', startMs: 0, endMs: 1000 }],
+      sourceLang: 'zh',
+      targetLang: 'th',
+      base: fake.base,
+      reviewMode: 'off',
+      draftModel: 'hy-mt-7b',
+    });
+    assert.ok(prompts.some((prompt) => prompt.includes('泰语字幕要简洁自然')));
+  } finally {
+    await fake.close();
+  }
+});
+
 test('an experimental source uses the generic prompt and skips automatic review', async () => {
   const requests = [];
   const fake = await startFakeOllama((body, req) => {

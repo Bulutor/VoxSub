@@ -103,6 +103,7 @@ function transcribeOnce(opts) {
     '--model-dir', modelDirFor(opts),
   ];
   if (opts.vadFilter === false) args.push('--no-vad');
+  if (opts.wordTimestamps === false) args.push('--no-word-timestamps');
   const timeoutMs = opts.timeoutMs ?? 30 * 60 * 1000;
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) return reject(new Error('canceled'));
@@ -163,15 +164,27 @@ function transcribeOnce(opts) {
  * ASR result for speech that has no subtitle.
  */
 export function scanSpeechSpans(opts = {}) {
-  const { input, output, signal, timeoutMs = 5 * 60 * 1000 } = opts;
+  const {
+    input,
+    output,
+    signal,
+    timeoutMs = 5 * 60 * 1000,
+    minSilenceMs,
+    speechPadMs,
+    threshold,
+  } = opts;
   if (signal?.aborted) return Promise.reject(abortError());
   if (!input || !output) return Promise.reject(new Error('scanSpeechSpans requires input and output'));
   const python = pythonFor(opts);
   const worker = workerFor(opts);
+  const args = [worker, '--vad-scan', '--input', input, '--output', output];
+  if (minSilenceMs != null) args.push('--vad-min-silence-ms', String(minSilenceMs));
+  if (speechPadMs != null) args.push('--vad-speech-pad-ms', String(speechPadMs));
+  if (threshold != null) args.push('--vad-threshold', String(threshold));
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(python, [worker, '--vad-scan', '--input', input, '--output', output], {
+      child = spawn(python, args, {
         env: asrEnv(),
         windowsHide: true,
       });
@@ -586,6 +599,7 @@ class AsrSession {
         beam_size: opts.beamSize || 5,
         vad_filter: opts.vadFilter !== false,
         vad_parameters: opts.vadParameters || { min_silence_duration_ms: 500 },
+        word_timestamps: opts.wordTimestamps !== false,
       }, opts.timeoutMs ?? 30 * 60 * 1000);
       this.statusValue = {
         state: 'loaded',

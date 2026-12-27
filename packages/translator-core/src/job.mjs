@@ -7,7 +7,11 @@ import { detectLanguage } from './detect.mjs';
 import { translateCues, parseGlossary } from './pipeline.mjs';
 import { transcribe } from './asr.mjs';
 import { fillAsrGaps } from './asr-gaps.mjs';
-import { trimOverlappingCues } from './cue-clean.mjs';
+import { calibrateAsrBoundaries } from './asr-boundaries.mjs';
+import { calibrateWordTimings } from './asr-words.mjs';
+import { rescueUncoveredGaps } from './asr-gap-rescue.mjs';
+import { repairWordGapCues } from './asr-word-gap-repair.mjs';
+import { mergeShortCues, trimOverlappingCues } from './cue-clean.mjs';
 import {
   probe,
   textSubtitleStreams,
@@ -218,6 +222,46 @@ function buildConfigMarkdown(ctx) {
           ? `${asr.gapFill.gaps?.length ?? 0} 处语音无字幕，补回 ${asr.gapFill.added ?? 0} 条（${gapFilled} 处已补齐${gapResidual ? `，${gapResidual} 处仍缺` : ''}）`
           : `${asr.gapFill.gaps?.length ?? 0} 个空档，补回 ${asr.gapFill.added ?? 0} 条（${gapFilled} 段有内容）`
         : '关闭';
+  const wordTiming = asr?.wordTiming;
+  const wordTimingText = !asr
+    ? '—（内嵌字幕，不适用）'
+    : wordTiming?.enabled
+      ? `${wordTiming.segmentsWithWords}/${wordTiming.segments} 段含词级时间，按首末词定界 ${wordTiming.withWords} 条（改动 ${wordTiming.adjusted} 条）`
+      : options.asrWordTimestamps === false
+        ? '关闭'
+        : '未运行';
+  const boundary = asr?.boundary;
+  const boundaryText = !asr
+    ? '—（内嵌字幕，不适用）'
+    : boundary?.enabled
+      ? `校正 ${boundary.changed} 条（头部 ${boundary.headTrimmed} 条、尾部 ${boundary.tailTrimmed} 条，共裁去 ${(Number(boundary.trimmedMs || 0) / 1000).toFixed(1)} 秒静音）`
+      : options.asrBoundaryCalibration === false
+        ? '关闭'
+        : '未运行';
+  const gapRescue = asr?.gapRescue;
+  const gapRescueText = !asr
+    ? '—（内嵌字幕，不适用）'
+    : gapRescue?.enabled
+      ? `补扫 ${gapRescue.gaps ?? 0} 个长空档 / ${gapRescue.windows ?? 0} 个窗口，新增 ${gapRescue.accepted ?? 0} 条，过滤 ${gapRescue.rejected ?? 0} 个候选`
+      : options.asrGapRescue === false
+        ? '关闭'
+        : '未运行';
+  const wordGapRepair = asr?.wordGapRepair;
+  const wordGapRepairText = !asr
+    ? '—（内嵌字幕，不适用）'
+    : wordGapRepair?.enabled
+      ? `发现 ${wordGapRepair.suspicious ?? 0} 条词间大空洞，短窗口重对齐 ${wordGapRepair.repaired ?? 0} 条，保留 ${wordGapRepair.skipped ?? 0} 条`
+      : options.asrWordGapRepair === false
+        ? '关闭'
+        : '未运行';
+  const shortCueMerge = asr?.shortCueMerge;
+  const shortCueMergeText = !asr
+    ? '—（内嵌字幕，不适用）'
+    : shortCueMerge?.enabled
+      ? `合并 ${shortCueMerge.mergedGroups ?? 0} 组短句（${shortCueMerge.inputCues ?? 0} → ${shortCueMerge.outputCues ?? 0} 条）`
+      : options.asrShortCueMerge === false
+        ? '关闭'
+        : '未运行';
   const sourceStyleText = style?.showSourceSubtitle && style.sourceStyle
     ? `原文副字幕 ${style.sourceStyle.fontFamily || '—'} ${style.sourceStyle.fontSize ?? ''}`.trim()
       + ` · ${style.sourceStyle.color} · 位置 ${style.sourceStyle.positionX}% / ${style.sourceStyle.positionY}%`
@@ -284,7 +328,12 @@ function buildConfigMarkdown(ctx) {
     `| 复核结果 | 采纳候选 ${reviewed} 条 | ${reviewOutcomeText} |`,
     `| 语义裁判（无标记冲突） | ${judgeText} | — |`,
     `| 语音识别 | ${asrText} | — |`,
+    `| ASR 词级时间戳 | ${wordTimingText} | — |`,
     `| ASR 漏段补偿 | ${gapText} | — |`,
+    `| ASR 字幕边界校准 | ${boundaryText} | — |`,
+    `| ASR 覆盖盲区补扫 | ${gapRescueText} | — |`,
+    `| ASR 词间空洞重对齐 | ${wordGapRepairText} | — |`,
+    `| ASR 短句合并 | ${shortCueMergeText} | — |`,
     '',
     '## 耗时',
     '',
@@ -292,7 +341,11 @@ function buildConfigMarkdown(ctx) {
     '|---|---|',
     `| 探测 | ${formatDuration(timings.probeMs)} |`,
     `| 语音识别 | ${formatDuration(timings.asrMs)} |`,
+    `| ASR 词级时间戳 | ${formatDuration(timings.asrWordTimingMs)} |`,
     `| ASR 漏段补偿 | ${formatDuration(timings.asrGapFillMs)} |`,
+    `| ASR 字幕边界校准 | ${formatDuration(timings.asrBoundaryMs)} |`,
+    `| ASR 覆盖盲区补扫 | ${formatDuration(timings.asrGapRescueMs)} |`,
+    `| ASR 词间空洞重对齐 | ${formatDuration(timings.asrWordGapRepairMs)} |`,
     `| 翻译 + 抽检 | ${formatDuration(timings.translateMs)} |`,
     ...(timingBreakdown ? [
       `| ↳ 初稿生成 | ${formatDuration(timingBreakdown.draftMs)} |`,
@@ -400,6 +453,11 @@ function asrSummary(asr) {
     total_seconds: asr.total_seconds,
     duration: asr.duration,
     gapFill: asr.gapFill ?? null,
+    wordTiming: asr.wordTiming ?? null,
+    boundary: asr.boundary ?? null,
+    gapRescue: asr.gapRescue ?? null,
+    wordGapRepair: asr.wordGapRepair ?? null,
+    shortCueMerge: asr.shortCueMerge ?? null,
   };
 }
 
@@ -488,13 +546,17 @@ export async function prepareJob(opts, context = {}) {
   const warnings = [];
   const started = Date.now();
   const timings = {
-    probeMs: 0, asrMs: 0, asrGapFillMs: 0, translateMs: 0,
+    probeMs: 0, asrMs: 0, asrWordTimingMs: 0, asrGapFillMs: 0, asrBoundaryMs: 0,
+    asrGapRescueMs: 0, asrWordGapRepairMs: 0, translateMs: 0,
     draftWarmMs: 0, reviewWarmMs: 0, judgeWarmMs: 0, translationBreakdown: null,
   };
   const glossaryEntries = parseGlossary(opts.glossary ?? '');
   const progress = (stage, extra = {}) => (context.onProgress ?? opts.onProgress)?.({ stage, ...extra });
   const asrModel = opts.asrModel
     || (opts.asrBackend === 'qwen3-asr' ? 'qwen3-asr-1.7b' : DEFAULT_ASR_MODEL);
+  const recoveryModel = opts.asrBackend === 'qwen3-asr'
+    ? (opts.asrTimestampModel || 'medium')
+    : asrModel;
 
   progress('probe', { percent: 0 });
   const probeStarted = Date.now();
@@ -571,6 +633,7 @@ export async function prepareJob(opts, context = {}) {
       whisperModelDir: opts.asrModelDir,
       timestampModel: opts.asrTimestampModel || 'medium',
       qwenBatch: opts.asrQwenBatch || 8,
+      wordTimestamps: opts.asrWordTimestamps !== false,
       signal,
     });
     timings.asrMs = Date.now() - asrStarted;
@@ -581,6 +644,38 @@ export async function prepareJob(opts, context = {}) {
     if (sourceLang === targetLang) throw sameLanguageError(sourceLang, targetLang);
     if (bitmapSubs.length) warnings.push('source has only bitmap subtitles; generated text comes from ASR and may differ');
     if (Number(asr.total_seconds) > 0) progress('asr', { percent: 35, message: `ASR ${asr.language} (${asr.language_probability})` });
+
+    if (opts.asrWordTimestamps !== false) {
+      const wordStarted = Date.now();
+      progress('asr', { percent: 35, message: 'applying word timestamps' });
+      try {
+        if (!Array.isArray(asr.segments)) {
+          warnings.push('ASR 未返回词级时间戳，保留段级时间');
+        } else {
+          const wordTiming = calibrateWordTimings({
+            srtPath: asrSrt,
+            workDir: path.join(work, 'asr-words'),
+            segments: asr.segments,
+            backend: asr.backend,
+            model: asr.model,
+            language: asr.language,
+            duration: asr.duration,
+          });
+          asr.wordTiming = {
+            ...wordTiming,
+            reportFile: 'work/asr-words/report.json',
+            wordsFile: 'work/asr-words/words.json',
+          };
+          if (wordTiming.segmentsWithWords === 0) {
+            warnings.push('ASR 未返回词级时间戳，保留段级时间');
+          }
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal?.aborted) throw err;
+        warnings.push(`ASR 词级时间戳应用失败，保留段级时间：${err?.message || err}`);
+      }
+      timings.asrWordTimingMs = Date.now() - wordStarted;
+    }
 
     if (opts.asrBackend !== 'qwen3-asr' && opts.asrGapFill !== false) {
       const gapStarted = Date.now();
@@ -604,17 +699,114 @@ export async function prepareJob(opts, context = {}) {
         warnings.push(`ASR gap fill failed: ${err?.message || err}`);
       }
       timings.asrGapFillMs = Date.now() - gapStarted;
-      const residual = asr.gapFill?.residual ?? [];
-      if (residual.length) {
-        const missingMs = residual.reduce((sum, item) => sum + item.missingMs, 0);
-        const spans = residual.slice(0, 3)
-          .map((item) => `${formatGapClock(item.startMs)}–${formatGapClock(item.endMs)}`)
-          .join('、');
-        const more = residual.length > 3 ? ` 等 ${residual.length} 处` : '';
-        warnings.push(`字幕覆盖检查：仍有 ${residual.length} 处语音没有字幕（共 ${(missingMs / 1000).toFixed(1)} 秒）：${spans}${more}`);
-      }
       if (asr.gapFill?.errors?.length) {
         warnings.push(`ASR 漏段补回转写失败：${asr.gapFill.errors[0]}`);
+      }
+    }
+
+    if (opts.asrBoundaryCalibration !== false) {
+      const boundaryStarted = Date.now();
+      progress('asr', { percent: 36, message: 'calibrating subtitle boundaries' });
+      try {
+        const boundary = await calibrateAsrBoundaries({
+          input,
+          srtPath: asrSrt,
+          workDir: path.join(work, 'asr-boundaries'),
+          python: opts.asrPython,
+          signal,
+        });
+        asr.boundary = { ...boundary, reportFile: 'work/asr-boundaries/report.json' };
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal?.aborted) throw err;
+        warnings.push(`ASR 字幕边界校准失败，已保留原始时间：${err?.message || err}`);
+      }
+      timings.asrBoundaryMs = Date.now() - boundaryStarted;
+    }
+
+    if (opts.asrGapRescue !== false) {
+      const rescueStarted = Date.now();
+      progress('asr', { percent: 36, message: 'scanning uncovered gaps' });
+      try {
+        const gapRescue = await rescueUncoveredGaps({
+          input,
+          srtPath: asrSrt,
+          workDir: path.join(work, 'asr-gap-rescue'),
+          durationMs: Math.round((Number(probeData.duration) || 0) * 1000),
+          language: sourceLang,
+          model: recoveryModel,
+          device: opts.asrDevice,
+          computeType: opts.asrCompute,
+          python: opts.asrPython,
+          modelDir: opts.asrModelDir,
+          persistent: Boolean(opts.asrPersistent),
+          signal,
+          onProgress: (done, total) => progress('asr', { percent: 36, message: `gap rescue ${done}/${total}` }),
+        });
+        asr.gapRescue = { ...gapRescue, reportFile: 'work/asr-gap-rescue/report.json' };
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal?.aborted) throw err;
+        warnings.push(`VAD 盲区补扫失败，已保留现有字幕：${err?.message || err}`);
+      }
+      timings.asrGapRescueMs = Date.now() - rescueStarted;
+    }
+
+    if (opts.asrWordGapRepair !== false && Array.isArray(asr.segments)) {
+      const repairStarted = Date.now();
+      progress('asr', { percent: 36, message: 'repairing word-gap cues' });
+      try {
+        const wordGapRepair = await repairWordGapCues({
+          input,
+          srtPath: asrSrt,
+          workDir: path.join(work, 'asr-word-gap-repair'),
+          segments: asr.segments,
+          language: sourceLang,
+          model: recoveryModel,
+          device: opts.asrDevice,
+          computeType: opts.asrCompute,
+          python: opts.asrPython,
+          modelDir: opts.asrModelDir,
+          persistent: Boolean(opts.asrPersistent),
+          durationMs: Math.round((Number(probeData.duration) || 0) * 1000),
+          signal,
+          onProgress: (done, total) => progress('asr', { percent: 36, message: `word-gap repair ${done}/${total}` }),
+        });
+        asr.wordGapRepair = { ...wordGapRepair, reportFile: 'work/asr-word-gap-repair/report.json' };
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal?.aborted) throw err;
+        warnings.push(`词间大空洞重对齐失败，已保留原时间：${err?.message || err}`);
+      }
+      timings.asrWordGapRepairMs = Date.now() - repairStarted;
+    }
+
+    const residual = asr.gapFill?.residual ?? [];
+    if (residual.length) {
+      let finalCues = [];
+      try {
+        finalCues = parseSrt(fs.readFileSync(asrSrt, 'utf8'));
+      } catch {
+        finalCues = [];
+      }
+      const rescueSettled = Boolean(asr.gapRescue?.enabled) && !(asr.gapRescue.errors?.length);
+      for (const item of residual) {
+        const covered = finalCues.some((cue) => (
+          Math.min(cue.endMs, item.endMs) - Math.max(cue.startMs, item.startMs) >= 200
+        ));
+        item.classification = covered ? 'recovered' : rescueSettled ? 'suspected_music' : 'unconfirmed';
+      }
+      const describe = (items) => {
+        const spans = items.slice(0, 3)
+          .map((item) => `${formatGapClock(item.startMs)}–${formatGapClock(item.endMs)}`)
+          .join('、');
+        return items.length > 3 ? `${spans} 等 ${items.length} 处` : spans;
+      };
+      const totalMissing = (items) => (items.reduce((sum, item) => sum + item.missingMs, 0) / 1000).toFixed(1);
+      const unconfirmed = residual.filter((item) => item.classification === 'unconfirmed');
+      const suspected = residual.filter((item) => item.classification === 'suspected_music');
+      if (unconfirmed.length) {
+        warnings.push(`字幕覆盖检查：仍有 ${unconfirmed.length} 处 VAD 活动声音没有字幕（未复核，可能包含音乐或噪声，共 ${totalMissing(unconfirmed)} 秒）：${describe(unconfirmed)}`);
+      }
+      if (suspected.length) {
+        warnings.push(`字幕覆盖检查：${suspected.length} 处 VAD 活动声音未识别出可确认的对白（疑似音乐/噪声，可能不是漏句，共 ${totalMissing(suspected)} 秒）：${describe(suspected)}`);
       }
     }
   }
@@ -646,6 +838,26 @@ export async function prepareJob(opts, context = {}) {
     originalCues = cleaned.cues;
     fs.writeFileSync(originalSrt, serializeSrt(originalCues), 'utf8');
     warnings.push(`trimmed repeated ASR prefixes on ${cleaned.trimmed} cue(s)`);
+  }
+
+  if (asr && opts.asrShortCueMerge !== false) {
+    const merged = mergeShortCues(originalCues, { sourceLang });
+    if (merged.changes.length) {
+      const beforeMerge = serializeSrt(originalCues);
+      const backup = path.join(work, 'original.asr.pre-short-merge.srt');
+      if (!fs.existsSync(backup)) fs.writeFileSync(backup, beforeMerge, 'utf8');
+      originalCues = merged.cues;
+      fs.writeFileSync(originalSrt, serializeSrt(originalCues), 'utf8');
+      fs.mkdirSync(path.join(work, 'asr-short-merge'), { recursive: true });
+      fs.writeFileSync(
+        path.join(work, 'asr-short-merge', 'report.json'),
+        JSON.stringify({ ...merged.summary, changes: merged.changes }, null, 2),
+        'utf8',
+      );
+    }
+    asr.shortCueMerge = merged.changes.length
+      ? { ...merged.summary, reportFile: 'work/asr-short-merge/report.json' }
+      : { ...merged.summary };
   }
 
   // A persistent ASR model competes with Ollama for the same 8 GB of VRAM.
@@ -1115,7 +1327,12 @@ export async function exportJob(jobDir, context = {}) {
       reviewMode: prepared.reviewMode,
       keepAlive: prepared.keepAlive,
       asrPersistent: Boolean(options.asrPersistent),
+      asrWordTimestamps: options.asrWordTimestamps !== false,
       asrGapFill: options.asrGapFill !== false,
+      asrBoundaryCalibration: options.asrBoundaryCalibration !== false,
+      asrGapRescue: options.asrGapRescue !== false,
+      asrWordGapRepair: options.asrWordGapRepair !== false,
+      asrShortCueMerge: options.asrShortCueMerge !== false,
       glossary: prepared.glossary ?? [],
       configFile: 'export/00_翻译配置.md',
       timings,
