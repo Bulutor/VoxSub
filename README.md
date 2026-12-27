@@ -93,6 +93,7 @@ VoxSub 是一款面向 Windows 的本地视频字幕工具：导入视频后，�
 | ASR 字幕边界校准 | 走 ASR 的任务默认开启：细粒度 VAD 找出每句语音的实际起止，只裁掉字幕边缘多余的静音（保留少量提前量与停留时间）。不延长、不合并、不拆条、不改文本；明细与局限见表格后的说明。 |
 | ASR 覆盖盲区补扫 | 走 ASR 的任务默认开启：对 ≥5 秒的无字幕长空档做关闭 VAD 的重叠窗口重新识别，找回被音乐盖住、VAD 漏掉的台词；低置信度、语种异常/疑似歌曲的候选不写入。 |
 | ASR 词间空洞重对齐 | 走 ASR 的任务默认开启：检测词级时间内部间隔 ≥800ms 的可疑条，用末尾词组的短窗口关闭 VAD 重识别重新定界；只有整条文本相似度 ≥0.75 才改时间。 |
+| ASR 尾部停留 | 走 ASR 的任务默认开启：短句合并后、翻译前，对所有最终源字幕统一补足尾部停留：至少到最后词结束 +120ms，参考细粒度 VAD 尾沿最多再补 300ms，且始终留出下一条起点前 50ms；不会重复补已由边界校准获得的 120ms。 |
 | ASR 短句合并 | 走 ASR 的任务默认开启（翻译前）：时长 <800ms 的短句在后续停顿 ≤800ms 时并入下一条，合并后不超过 3500ms 和语言字数上限；让“所幸”+“过程足够美好”一次翻译成完整句。 |
 | 术语表 | 每行一条 `原词=译词`（也支持 `=>`）。术语会进入初翻、复核提示词及后续生成的 AI chat 检查稿。 |
 | 性能与预热 | 查看初翻/抽检/语音识别模型的加载状态；可预热当前任务、加载 ASR、释放 ASR 显存或刷新状态。Ollama 保活默认 2 小时，可选 4/8 小时或永久。 |
@@ -103,7 +104,9 @@ VoxSub 是一款面向 Windows 的本地视频字幕工具：导入视频后，�
 >
 > **字幕不再为排版延长**：`layoutCues` 只断行和打质量标记（`min_duration`、`cps_high`、`too_long`、`line_overflow`），不会为了最短显示时长或 CPS 修改 `startMs`/`endMs`。上一条字幕不会因为后面有两秒停顿就被延长到下一句前；译文太短或语速太快只会在标记里提示，需要缩短译文、拆条或手动调整。传任务选项 `asrWordTimestamps: false` 可关闭词级时间戳应用（此时保留段级时间）。
 >
-> **抗音乐补扫与词间空洞修复**：`asr-gap-rescue.mjs` 对 ≥5 秒无字幕空档按 12 秒窗口、10 秒步长重叠重识别（`vadFilter:false`），候选必须 `no_speech_prob ≤ 0.5`、`avg_logprob ≥ -1.0`、不过度重复且文字符合源语言脚本（中文候选不能夹带日文假名或大量拉丁文字）才写入；相邻 250ms 内的片段合并成一句。VAD 漏段补偿同样应用这套置信度/脚本门槛，被拒绝的候选不计入新增，覆盖警告会把未确认对白的活动声音标成“疑似音乐/噪声，可能不是漏句”。`asr-word-gap-repair.mjs` 对词级时间内部间隔 ≥800ms 的 cue 取末尾词组前 800ms、后 600ms 的短窗口关闭 VAD 重识别，只有重识别文本与整条源文的相似度 ≥0.75 才用恢复出的首词开始/末词结束替换起止（例如把提前 20 秒的“我们分手吧”拉回实际说话位置）。记录在 `work/asr-gap-rescue/report.json`、`work/asr-word-gap-repair/report.json`；有改动时备份 `work/original.asr.pre-gap-rescue.srt`、`work/original.asr.pre-word-repair.srt`。传任务选项 `asrGapRescue:false`、`asrWordGapRepair:false` 可关闭。
+> **抗音乐补扫与词间空洞修复**：`asr-gap-rescue.mjs` 对 ≥5 秒无字幕空档按 12 秒窗口、10 秒步长重叠重识别（`vadFilter:false`），候选必须 `no_speech_prob ≤ 0.5`、`avg_logprob ≥ -1.0`、不过度重复且文字符合源语言脚本（中文候选不能夹带日文假名或大量拉丁文字）才写入；相邻 250ms 内的片段合并成一句。VAD 漏段补偿同样应用这套置信度/脚本门槛，被拒绝的候选不计入新增，覆盖警告会把未确认对白的活动声音标成“疑似音乐/噪声，可能不是漏句”。`asr-word-gap-repair.mjs` 对词级时间内部间隔 ≥800ms 的 cue 取末尾词组前 800ms、后 600ms 的短窗口关闭 VAD 重识别，只有重识别文本与整条源文相似度 ≥0.75 才进入时间写回，并且起点再受细粒度 VAD 约束：`max(恢复首词起点, 窗口内最早 VAD 语音起点 - 80ms)`；窗口内没有 VAD 语音则跳过修复并记录 `no_vad_speech`（保留修复前时间）。例如“你敢打老人”的起点从 42.90 秒收回到 43.826 秒，不再提前约 1 秒。记录在 `work/asr-gap-rescue/report.json`、`work/asr-word-gap-repair/report.json`；有改动时备份 `work/original.asr.pre-gap-rescue.srt`、`work/original.asr.pre-word-repair.srt`。传任务选项 `asrGapRescue:false`、`asrWordGapRepair:false` 可关闭。
+>
+> **ASR 尾部停留**：在短句合并之后、翻译之前，`asr-tail-pad.mjs` 对所有最终源 cue 统一补足结尾停留。若当前结尾已晚于 VAD 尾沿（例如边界校准已经裁到 `VAD尾沿+120ms`），保持不动，避免重复补 120ms；否则基线延到 `当前结尾+120ms`，若 VAD 尾沿更晚则继续补到 `min(VAD尾沿+120ms, 当前结尾+300ms)`，并永远不超过下一条起点前 50ms 或媒体总时长。普通条、短句合并条、盲区补回条、词间修复条统一生效；报告在 `work/asr-tail-pad/report.json`，有改动时备份 `work/original.asr.pre-tail-pad.srt`，传任务选项 `asrTailPad:false` 可关闭。
 >
 > **短句合并与译文质检**：`mergeShortCues` 在翻译前合并触发条件满足的短句（例如“那你亲我一下”+“当做我的青春损失费”、“所幸”+“过程足够美好”），避免拆成两个一闪而过的条目；明细在 `work/asr-short-merge/report.json`，可用 `asrShortCueMerge:false` 关闭。泰语目标（批量和 HY/通用纯文本提示词）追加简洁自然的表达要求，不丢原意、人名、数字、否定和语气。译文质检新增 `han_residue`：非中文/日文目标仍残留汉字时判为硬失败并标记（例如泰语译文夹着“明明”），会进入复核/人工校准；`cps_high`、`min_duration` 等仍只作为可读性提示。
 

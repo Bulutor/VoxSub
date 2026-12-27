@@ -11,7 +11,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseSrt, serializeSrt } from './srt.mjs';
-import { transcribe } from './asr.mjs';
+import { scanSpeechSpans, transcribe } from './asr.mjs';
+import { DEFAULT_BOUNDARY_CALIBRATION } from './asr-boundaries.mjs';
 import { extractAudioSegment } from './ffmpeg.mjs';
 
 export const DEFAULT_WORD_GAP_REPAIR = Object.freeze({
@@ -19,6 +20,7 @@ export const DEFAULT_WORD_GAP_REPAIR = Object.freeze({
   windowPreMs: 800,
   windowPostMs: 600,
   minSimilarity: 0.75,
+  leadBeforeVadMs: 80,
 });
 
 function throwIfAborted(signal) {
@@ -179,10 +181,12 @@ export async function repairWordGapCues({
   persistent = true,
   signal,
   durationMs,
+  speechSpans,
   minGapMs = DEFAULT_WORD_GAP_REPAIR.minGapMs,
   windowPreMs = DEFAULT_WORD_GAP_REPAIR.windowPreMs,
   windowPostMs = DEFAULT_WORD_GAP_REPAIR.windowPostMs,
   minSimilarity = DEFAULT_WORD_GAP_REPAIR.minSimilarity,
+  leadBeforeVadMs = DEFAULT_WORD_GAP_REPAIR.leadBeforeVadMs,
   onProgress,
   transcribeImpl = transcribe,
   extractImpl = extractAudioSegment,
@@ -192,10 +196,28 @@ export async function repairWordGapCues({
   const cues = parseSrt(before);
   const candidates = findWordGapCandidates(cues, segments, { minGapMs });
   fs.mkdirSync(workDir, { recursive: true });
+  let vadSpans = Array.isArray(speechSpans) ? speechSpans : null;
+  let vadScanned = false;
+  if (!vadSpans && candidates.length) {
+    const scan = await scanSpeechSpans({
+      input,
+      output: path.join(workDir, 'speech.json'),
+      python,
+      worker,
+      signal,
+      minSilenceMs: DEFAULT_BOUNDARY_CALIBRATION.vadMinSilenceMs,
+      speechPadMs: DEFAULT_BOUNDARY_CALIBRATION.vadSpeechPadMs,
+      threshold: DEFAULT_BOUNDARY_CALIBRATION.vadThreshold,
+    });
+    vadSpans = Array.isArray(scan.speech) ? scan.speech : [];
+    vadScanned = true;
+  }
+  vadSpans = Array.isArray(vadSpans) ? vadSpans : [];
   const changes = [];
   const skipped = [];
   const errors = [];
   const mediaEnd = Number.isFinite(Number(durationMs)) && Number(durationMs) > 0 ? Number(durationMs) : Infinity;
+  let vadShifted = 0;
 
   for (let index = 0; index < candidates.length; index++) {
     throwIfAborted(signal);
@@ -208,6 +230,21 @@ export async function repairWordGapCues({
       onProgress?.(index + 1, candidates.length);
       continue;
     }
+    const windowSpans = vadSpans.filter((span) => (
+      Number.isFinite(Number(span?.startMs)) && Number.isFinite(Number(span?.endMs))
+      && Number(span.endMs) > windowStartMs && Number(span.startMs) < windowEndMs
+    ));
+    if (!windowSpans.length) {
+      skipped.push({
+        index: cue.index,
+        status: 'no_vad_speech',
+        gapMs: candidate.gapMs,
+        window: { startMs: windowStartMs, endMs: windowEndMs },
+      });
+      onProgress?.(index + 1, candidates.length);
+      continue;
+    }
+    const vadStartMs = Math.min(...windowSpans.map((span) => Math.max(windowStartMs, Number(span.startMs))));
     const stem = `repair-${String(index + 1).padStart(2, '0')}`;
     const wav = path.join(workDir, `${stem}.wav`);
     const out = path.join(workDir, `${stem}.srt`);
@@ -254,6 +291,8 @@ export async function repairWordGapCues({
         : Number.POSITIVE_INFINITY;
       let startMs = Math.max(0, best.startMs);
       let endMs = Math.min(mediaEnd, best.endMs);
+      const recoveredStartMs = startMs;
+      startMs = Math.max(startMs, vadStartMs - leadBeforeVadMs);
       if (startMs < previousEnd) startMs = previousEnd;
       if (endMs > nextStart) endMs = nextStart;
       if (endMs <= startMs || startMs >= cue.endMs) {
@@ -282,8 +321,11 @@ export async function repairWordGapCues({
         window: { startMs: windowStartMs, endMs: windowEndMs },
         recoveredText: best.text,
         similarity: Number(best.similarity.toFixed(3)),
+        vadStartMs,
+        headShiftedByVadMs: startMs - recoveredStartMs,
         status: 'repaired',
       });
+      if (startMs > recoveredStartMs) vadShifted++;
       cue.startMs = startMs;
       cue.endMs = endMs;
     } catch (err) {
@@ -313,10 +355,12 @@ export async function repairWordGapCues({
   const summary = {
     enabled: true,
     method: 'word-gap-rewind',
-    settings: { minGapMs, windowPreMs, windowPostMs, minSimilarity },
+    settings: { minGapMs, windowPreMs, windowPostMs, minSimilarity, leadBeforeVadMs },
     totalCues: cues.length,
     suspicious: candidates.length,
     repaired: changes.length,
+    vadShifted,
+    vadScanned,
     skipped: skipped.length,
     statusCounts,
     errors: errors.slice(0, 5),

@@ -11,6 +11,7 @@ import { calibrateAsrBoundaries } from './asr-boundaries.mjs';
 import { calibrateWordTimings } from './asr-words.mjs';
 import { rescueUncoveredGaps } from './asr-gap-rescue.mjs';
 import { repairWordGapCues } from './asr-word-gap-repair.mjs';
+import { padAsrTails } from './asr-tail-pad.mjs';
 import { mergeShortCues, trimOverlappingCues } from './cue-clean.mjs';
 import {
   probe,
@@ -254,6 +255,14 @@ function buildConfigMarkdown(ctx) {
       : options.asrWordGapRepair === false
         ? '关闭'
         : '未运行';
+  const tailPad = asr?.tailPad;
+  const tailPadText = !asr
+    ? '—（内嵌字幕，不适用）'
+    : tailPad?.enabled
+      ? `补足 ${tailPad.adjusted ?? 0} 条尾部停留（VAD 尾沿参与 ${tailPad.vadExtended ?? 0} 条，共延长 ${tailPad.addedMs ?? 0} ms）`
+      : options.asrTailPad === false
+        ? '关闭'
+        : '未运行';
   const shortCueMerge = asr?.shortCueMerge;
   const shortCueMergeText = !asr
     ? '—（内嵌字幕，不适用）'
@@ -333,6 +342,7 @@ function buildConfigMarkdown(ctx) {
     `| ASR 字幕边界校准 | ${boundaryText} | — |`,
     `| ASR 覆盖盲区补扫 | ${gapRescueText} | — |`,
     `| ASR 词间空洞重对齐 | ${wordGapRepairText} | — |`,
+    `| ASR 尾部停留 | ${tailPadText} | — |`,
     `| ASR 短句合并 | ${shortCueMergeText} | — |`,
     '',
     '## 耗时',
@@ -346,6 +356,7 @@ function buildConfigMarkdown(ctx) {
     `| ASR 字幕边界校准 | ${formatDuration(timings.asrBoundaryMs)} |`,
     `| ASR 覆盖盲区补扫 | ${formatDuration(timings.asrGapRescueMs)} |`,
     `| ASR 词间空洞重对齐 | ${formatDuration(timings.asrWordGapRepairMs)} |`,
+    `| ASR 尾部停留 | ${formatDuration(timings.asrTailPadMs)} |`,
     `| 翻译 + 抽检 | ${formatDuration(timings.translateMs)} |`,
     ...(timingBreakdown ? [
       `| ↳ 初稿生成 | ${formatDuration(timingBreakdown.draftMs)} |`,
@@ -457,6 +468,7 @@ function asrSummary(asr) {
     boundary: asr.boundary ?? null,
     gapRescue: asr.gapRescue ?? null,
     wordGapRepair: asr.wordGapRepair ?? null,
+    tailPad: asr.tailPad ?? null,
     shortCueMerge: asr.shortCueMerge ?? null,
   };
 }
@@ -547,7 +559,7 @@ export async function prepareJob(opts, context = {}) {
   const started = Date.now();
   const timings = {
     probeMs: 0, asrMs: 0, asrWordTimingMs: 0, asrGapFillMs: 0, asrBoundaryMs: 0,
-    asrGapRescueMs: 0, asrWordGapRepairMs: 0, translateMs: 0,
+    asrGapRescueMs: 0, asrWordGapRepairMs: 0, asrTailPadMs: 0, translateMs: 0,
     draftWarmMs: 0, reviewWarmMs: 0, judgeWarmMs: 0, translationBreakdown: null,
   };
   const glossaryEntries = parseGlossary(opts.glossary ?? '');
@@ -723,6 +735,16 @@ export async function prepareJob(opts, context = {}) {
       timings.asrBoundaryMs = Date.now() - boundaryStarted;
     }
 
+    let fineSpeechSpans = null;
+    if (asr.boundary?.enabled) {
+      try {
+        const scan = JSON.parse(fs.readFileSync(path.join(work, 'asr-boundaries', 'speech.json'), 'utf8'));
+        if (Array.isArray(scan.speech)) fineSpeechSpans = scan.speech;
+      } catch {
+        fineSpeechSpans = null;
+      }
+    }
+
     if (opts.asrGapRescue !== false) {
       const rescueStarted = Date.now();
       progress('asr', { percent: 36, message: 'scanning uncovered gaps' });
@@ -767,6 +789,7 @@ export async function prepareJob(opts, context = {}) {
           modelDir: opts.asrModelDir,
           persistent: Boolean(opts.asrPersistent),
           durationMs: Math.round((Number(probeData.duration) || 0) * 1000),
+          speechSpans: fineSpeechSpans ?? undefined,
           signal,
           onProgress: (done, total) => progress('asr', { percent: 36, message: `word-gap repair ${done}/${total}` }),
         });
@@ -858,6 +881,34 @@ export async function prepareJob(opts, context = {}) {
     asr.shortCueMerge = merged.changes.length
       ? { ...merged.summary, reportFile: 'work/asr-short-merge/report.json' }
       : { ...merged.summary };
+  }
+
+  // Tail holds run after the short-cue merge so padding cannot change which
+  // cues merge. Merged cues, rescued cues and repaired cues all get the hold.
+  if (asr && opts.asrTailPad !== false) {
+    const tailStarted = Date.now();
+    let tailSpeechSpans = [];
+    if (asr.boundary?.enabled) {
+      try {
+        const scan = JSON.parse(fs.readFileSync(path.join(work, 'asr-boundaries', 'speech.json'), 'utf8'));
+        if (Array.isArray(scan.speech)) tailSpeechSpans = scan.speech;
+      } catch {
+        tailSpeechSpans = [];
+      }
+    }
+    try {
+      const tailPad = padAsrTails({
+        srtPath: originalSrt,
+        workDir: path.join(work, 'asr-tail-pad'),
+        speechSpans: tailSpeechSpans,
+        durationMs: Math.round((Number(probeData.duration) || 0) * 1000),
+      });
+      asr.tailPad = { ...tailPad, reportFile: 'work/asr-tail-pad/report.json' };
+      originalCues = parseSrt(fs.readFileSync(originalSrt, 'utf8'));
+    } catch (err) {
+      warnings.push(`ASR 尾部停留补足失败，已保留原结束时间：${err?.message || err}`);
+    }
+    timings.asrTailPadMs = Date.now() - tailStarted;
   }
 
   // A persistent ASR model competes with Ollama for the same 8 GB of VRAM.
@@ -1332,6 +1383,7 @@ export async function exportJob(jobDir, context = {}) {
       asrBoundaryCalibration: options.asrBoundaryCalibration !== false,
       asrGapRescue: options.asrGapRescue !== false,
       asrWordGapRepair: options.asrWordGapRepair !== false,
+      asrTailPad: options.asrTailPad !== false,
       asrShortCueMerge: options.asrShortCueMerge !== false,
       glossary: prepared.glossary ?? [],
       configFile: 'export/00_翻译配置.md',

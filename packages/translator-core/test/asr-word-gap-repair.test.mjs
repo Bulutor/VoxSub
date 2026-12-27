@@ -114,15 +114,20 @@ test('word-gap repair re-anchors the cue from a short VAD-off window and keeps l
     const workDir = path.join(dir, 'asr-word-gap-repair');
     const summary = await repairWordGapCues({
       input: 'unused.mp4', srtPath, workDir, segments, language: 'zh', durationMs: 200000,
+      speechSpans: [
+        { startMs: 37700, endMs: 38600 },
+        { startMs: 132900, endMs: 133200 },
+      ],
       extractImpl, transcribeImpl,
     });
     assert.equal(summary.suspicious, 2);
     assert.equal(summary.repaired, 1);
+    assert.equal(summary.vadShifted, 1);
     assert.equal(summary.skipped, 1);
     assert.equal(summary.statusCounts.low_similarity, 1);
     assert.equal(summary.applied, true);
     const after = parseSrt(fs.readFileSync(srtPath, 'utf8'));
-    assert.equal(after[0].startMs, 37500);
+    assert.equal(after[0].startMs, 37620);
     assert.equal(after[0].endMs, 38740);
     assert.equal(after[0].text, '我们分手吧');
     assert.equal(after[1].startMs, 131040);
@@ -131,10 +136,36 @@ test('word-gap repair re-anchors the cue from a short VAD-off window and keeps l
     const report = JSON.parse(fs.readFileSync(path.join(workDir, 'report.json'), 'utf8'));
     assert.equal(report.changes.length, 1);
     assert.equal(report.changes[0].startMsBefore, 16100);
-    assert.equal(report.changes[0].startMsAfter, 37500);
+    assert.equal(report.changes[0].startMsAfter, 37620);
+    assert.equal(report.changes[0].vadStartMs, 37700);
+    assert.equal(report.changes[0].headShiftedByVadMs, 120);
     assert.equal(report.changes[0].recoveredText, '我们分手吧');
     assert.equal(report.skippedDetails[0].status, 'low_similarity');
     assert.equal(fs.readdirSync(workDir).filter((name) => /^repair-.*\.(wav|srt)$/.test(name)).length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('skips a word-gap cue when the re-alignment window contains no VAD speech', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voxsub-word-repair-novad-'));
+  try {
+    const srtPath = path.join(dir, 'original.asr.srt');
+    const before = serializeSrt([{ startMs: 16100, endMs: 38490, text: '我们分手吧' }]);
+    fs.writeFileSync(srtPath, before, 'utf8');
+    const workDir = path.join(dir, 'asr-word-gap-repair');
+    const summary = await repairWordGapCues({
+      input: 'unused.mp4', srtPath, workDir, segments, language: 'zh', durationMs: 200000,
+      speechSpans: [],
+      extractImpl: async () => { throw new Error('must not extract without VAD speech'); },
+      transcribeImpl: async () => { throw new Error('must not transcribe without VAD speech'); },
+    });
+    assert.equal(summary.suspicious, 1);
+    assert.equal(summary.repaired, 0);
+    assert.equal(summary.statusCounts.no_vad_speech, 1);
+    assert.equal(fs.readFileSync(srtPath, 'utf8'), before);
+    const report = JSON.parse(fs.readFileSync(path.join(workDir, 'report.json'), 'utf8'));
+    assert.equal(report.skippedDetails[0].status, 'no_vad_speech');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
